@@ -3263,10 +3263,21 @@ def test_saved() -> None:
     )
     check("收藏卡上有取消收藏", 'class="rm" data-unsave=' in html, "")
     check("收藏能跳回原回答", "function jumpToSaved" in html and "data-svmid=" in html, "")
-    # 跳转必须先把问数面板切出来。问数长在「城市罗盘」那一屏，从工作台点收藏卡
-    # 不切视图的话，答案确实渲染好了，但人还停在个人工作台上 —— 看着像点了没反应
+    # 跳转不动视图：收藏卡在左半边（工作台），回答在右半边问政面板，本来就并排。
+    # 早先为了「点了有反应」在这里 switchView("compass")，把左边从工作台顶回城市
+    # 罗盘（首页）—— 回看一条旧回答不该等于离开正在看的那一屏。
     jump = html.split("async function jumpToSaved")[1].split("async function")[0]
-    check("收藏跳转先切回问答视图", 'switchView("compass")' in jump, "")
+    # 只判真代码：函数开头的注释里会引用这个旧调用做说明，别把它当实现
+    jump_code = "\n".join(
+        ln for ln in jump.splitlines() if not ln.strip().startswith("//")
+    )
+    check("收藏跳转不切走当前视图", 'switchView("compass")' not in jump_code, "")
+    # 但收起的侧栏必须先展开，否则回答渲染在 54px 窄条后面，还是像点了没反应
+    check(
+        "收藏跳转先展开收起的问政侧栏",
+        "ask-fold" in jump and "setAskFold(false)" in jump,
+        "",
+    )
     # 指标与收藏各自一个计数（`${total} / ${max} 项` 和 `${saved.length} 个`），
     # 不并成「7 / 8」—— 指标名额 8 个、收藏 24 条，混在一个分母里会让收藏占指标名额
     check("收藏单独计数", '`${saved.length} 个`' in html and 'id="watchQCount"' in html, "")
