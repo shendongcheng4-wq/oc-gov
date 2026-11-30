@@ -241,7 +241,7 @@ oc-gov/
 ├── start-app.cmd              只起工作台（不碰模型）：双击即用的「启动」按钮
 ├── start-all.cmd / .ps1       一键启动：模型（可选）就绪后再起工作台
 ├── run.cmd / run-llm.cmd      只起工作台 / 只起本地模型服务
-├── seed_demo.py               写入演示会议数据（data/ 不入库，clone 后补内容）
+├── seed_demo.py               写入演示会议数据（运行时数据不入库，clone 后补内容）
 ├── experts/<id>/expert.md     参谋人设卡：frontmatter（id/name/focus/domain）+ 正文
 ├── app/
 │   ├── main.py                HTTP 服务：路由 / 入参校验 / 异常映射 / 鉴权闸门
@@ -289,7 +289,8 @@ oc-gov/
 ├── config/local.env           首次启动从这导入 provider（已 gitignore）
 ├── config/notify.example.json 推送通道配置模板（真实配置 notify.json 已 gitignore）
 ├── config/wemeet.example.json 腾讯会议 Token 模板（真实配置 wemeet.json 已 gitignore）
-├── data/                      运行时状态（会话/会议/台账/模型/审计，整个目录 gitignore）
+├── data/                      运行时状态默认不入库（会话/会议/台账/模型/审计/RAG 索引）；
+│                              例外是原文材料：law_src/、doc_src/、law.json 跟代码一起入库
 ├── docs/permission-design.md  权限设计（三档、单一收口、审计口径）
 ├── docs/upstream-notes.md     与上游 octop 原型的关系（设计溯源，使用时不必读）
 ├── plugins/                   插件目录，每个子目录一个插件
@@ -569,6 +570,16 @@ app/main.py ──► app/workbench.py ──► core/metrics ─┐
 **明确没做**：不做「命令」「批复」「函」（批复要引用来文文号，函要对接外单位，都缺可靠事实源；硬做出来只能靠人手填，那和直接用 Word 没区别）；不代拟文号、不定签发日、不盖印（这三件事都在系统外面，代劳就是造假）；不存档（和材料同一立场：窗口里的草稿，存下来就会出现「文件里的说法和台账对不上」）；不自动上报（生成到此为止，发出去的那一步必须有人按）。
 
 ## 知识库
+
+**clone 之后库是空的，但不用重爬**：原文材料跟着代码入库（`data/law_src/` 法规原文、`data/doc_src/` 制度与解读源稿、`data/law.json` 法条库本体），只有 RAG 索引和采集状态不入库（二进制、每次重建都不同）。按顺序跑三条就够，一两分钟，全程不碰政府站：
+
+```bash
+python tools/law_import.py --dir data/law_src                      # 法规 → 条级库
+python tools/doc_import.py --dir data/doc_src/rule --base 制度规范 --kind rule  --chunk chapter
+python tools/doc_import.py --dir data/doc_src/news --base 政策动态 --kind news  --chunk whole --role news
+```
+
+`data/law.json` 里的 `doc_id` 指向 RAG 库，索引没重建时条目上的「查看法规全文」会断链 —— 跑完第一条就修好了。
 
 **一个页面，两个来源**：系统自己产出的四类记录（指标口径 / 督办事项 / 会议议定 / 会议记录），和人上传的政策文件、报告。两者共用同一套向量化（`core/embedding.py`）和同一条边界——返回的永远是原文带出处，模型不参与检索。
 
