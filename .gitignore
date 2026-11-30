@@ -1,5 +1,14 @@
-# 运行时状态（督办台账等），不入库
-data/
+# 运行时状态（督办台账、RAG 索引、采集状态等），不入库
+data/*
+# 但原文材料要跟代码一起走：换台机器 clone 下来，跑一次导入器就能重建知识库，
+# 不必再去碰政府站（两个站都有 WAF，重爬代价高、还补不回解读↔原文的配对关系）。
+#   data/law_src/   法规原文（14 部 txt + manifest）
+#   data/doc_src/   制度规范与政策解读原文（导进条级/章级两个库的源稿）
+#   data/law.json   法条库本体（册+条已切好，省一次导入；doc_id 指向 RAG 库，
+#                   那边没重建时「查看全文」会断链，重跑 law_import.py 即修）
+!data/law_src/
+!data/doc_src/
+!data/law.json
 
 # 本地密钥
 config/local.env
