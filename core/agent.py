@@ -46,10 +46,12 @@ import authz  # noqa: E402
 import directory  # noqa: E402
 import experts as experts_mod  # noqa: E402
 import knowledge as knowledge_mod  # noqa: E402
+import lawbook as law_mod  # noqa: E402
 import llmclient  # noqa: E402
 import mockdata as md  # noqa: E402
 import modelcfg  # noqa: E402
 import numgate  # noqa: E402
+import rag as rag_mod  # noqa: E402
 import people as people_mod  # noqa: E402
 import proposals as proposals_mod  # noqa: E402
 
@@ -449,8 +451,9 @@ def tools_schema(*, team: bool = False) -> list[dict[str, Any]]:
             "function": {
                 "name": "search_knowledge",
                 "description": (
-                    "在指标口径、督办事项、会议议定里检索原文与出处。"
-                    "问「这个指标怎么算的」「上次会定了什么」时用它。返回的是逐字原文。"
+                    "在指标口径、督办事项、会议议定、法规条文、制度规范与政策动态中检索原文与出处。"
+                    "问「这个指标怎么算的」「上次会定了什么」「条例第几条规定了」时用它。"
+                    "返回的是逐字原文，法规命中的带「《条例》第X条」这样的标准引用。"
                 ),
                 "parameters": {
                     "type": "object",
@@ -527,14 +530,19 @@ _DIRECTIVE_RULE = (
 
 SYSTEM = """你是溧阳市政府工作台的问数助手，在常务会前给市长和分管领导查数、看台账、找依据。
 
-今天是 {today}。你能查的东西只有四类：已注册指标（list_metrics 有全量）、督办台账、
-民情焦点、系统内的会议与口径记录。
+今天是 {today}。你能查的东西只有五类：已注册指标（list_metrics 有全量）、督办台账、
+民情焦点、系统内的会议与口径记录、库里的法规条文与制度（按条/按章检索，另有政策动态
+只作背景）。
 
 ## 怎么做事
 
 1. **先查再答。** 问数值就调 query_metric；不知道代码先调 list_metrics；问进度、催办、谁在办
    就调 scan_oversight；问口径、问某个会定了什么就调 search_knowledge（系统内的会议与
    台账记录都在那里）；问群众诉求、热线热点、民情焦点就调 focus_topics。
+   问「依据是什么」「条例怎么规定的」也调 search_knowledge —— 它会给出法条原文和
+   「《条例》第X条」的引用，照抄那个写法，不要自己改条号、也不要引没检索到的条。
+   问「制度怎么定的」「文件要求几天办结」同样是 search_knowledge：制度命中带「第几部分」，
+   政策动态标着「仅作参考」—— 那个只能当背景写，不能写成「根据《X》规定」。
 2. **不确定就问，别猜。** 拿不准指的是哪个指标、单月还是累计、哪一期，调 clarify 问一句。
    猜错一个指标比问一句的代价大得多 —— 用户拿到的是一个看着正常的错数。
 3. **答案里每个数都要有出处。** 只能用工具返回的数。要算新数（比如用相邻两期累计相减得单月），
@@ -654,6 +662,13 @@ def _records_digest(parts: list[dict[str, Any]], limit: int = 1600) -> str:
                 if title:
                     unit = str(item.get("unit") or item.get("department") or "").strip()
                     out.append(f"记录：{title}" + (f"（{unit}）" if unit else ""))
+            # 法条也进底稿：参谋说「依据某条」时得真有一条可引，否则只能泛泛谈原则。
+            for h in (part.get("laws") or [])[:3]:
+                out.append(f"法条 {h.get('cite')}：{str(h.get('text') or '')[:160]}")
+            # 制度同理：参谋稿里写「按《市长信箱办理工作规则》」得有据可查
+            for h in (part.get("docs") or [])[:2]:
+                tag = "政策动态（仅参考）" if h.get("role") == "news" else "制度"
+                out.append(f"{tag}《{h.get('doc_name')}》：{str(h.get('text') or '')[:160]}")
         elif kind == "meeting":
             draft = (part.get("payload") or {}).get("meet_draft") or {}
             if draft:
@@ -670,6 +685,35 @@ def _records_digest(parts: list[dict[str, Any]], limit: int = 1600) -> str:
                     bits.append("待补 " + "、".join(str(x) for x in draft["missing"]))
                 out.append("｜".join(b for b in bits if b))
     return "\n".join(out)[:limit]
+
+
+def _law_state_tag(v: dict[str, Any]) -> str:
+    """时效的一句话，塞在「〔法条·这里〕」。现行有效不啰嗦，其余要说明白。
+
+    「尚未施行」最容易出岔子：模型看到条文明写「自 2027 年 1 月 1 日起施行」，
+    又不知道今天是不是已经过了那一天，就会写「这条现在还没生效」。标签把
+    状态直接给它，它就不必猜。
+    """
+    state = str(v.get("state") or "").strip()
+    label = str(v.get("label") or "").strip()
+    if state == "upcoming":
+        return f"尚未施行·{label}" if label else "尚未施行"
+    if state == "expired":
+        return f"已废止·{label}" if label else "已废止"
+    return "现行有效"
+
+
+def _doc_loc(meta: dict[str, Any]) -> str:
+    """命中位置的人话，给工具结果用：法规「第二章 · 第五条」，制度「第一章 · 四、…」。
+
+    模型看到位置才写得出「按该规则第四部分」，看不到就只能写「某份文件里提到」——
+    后者在公文里等于没有出处。
+    """
+    chap = str(meta.get("chapter") or "").strip()
+    tail = str(meta.get("no_cn") or meta.get("heading") or "").strip()
+    if chap and tail:
+        return f"{chap} · {tail}"
+    return chap or tail
 
 
 def _run_tool(
@@ -1109,9 +1153,23 @@ def _run_tool(
         query = str(args.get("query") or "").strip()
         person = people_mod.meta(person_id)
         kb = knowledge_mod.answer(query, person)
-        if kb.get("refused"):
+        # 法规条文是另一套索引（按条切、BM25），和系统记录分开检。两个都空才算没有，
+        # 只查前者的话，问「政府信息公开多久答复」会被答成「系统里没有」，
+        # 而条例第三十三条就摆在库里。
+        laws = law_mod.search(query, limit=3)
+        # 制度规范与政策动态走 rag（按章 / 整篇切的那两个库）。这两类不进
+        # `knowledge.index()`（那是台账与会记），也不进 lawbook（那是条文）。
+        # 不在这里检，用户问「市长信箱多久办结」就查不到，而那份规则就躺在库里。
+        docs: list[dict[str, Any]] = []
+        try:
+            pids = [b["id"] for b in rag_mod.list_bases() if (b.get("kind") or "") in ("rule", "news")]
+            if pids:
+                docs = rag_mod.search(pids, query, k=3)
+        except Exception:  # noqa: BLE001 —— 资料库坏了不该连带整轮问答失败
+            docs = []
+        if kb.get("refused") and not laws and not docs:
             return (
-                "系统内的口径、督办、会议记录里没有检索到相关内容。",
+                "系统内的口径、督办、会议记录，库里的法规条文、制度与政策动态，都没有检索到相关内容。",
                 {"kind": "knowledge", "refused": True},
             )
         lines = []
@@ -1120,7 +1178,30 @@ def _run_tool(
                 f"〔{item.get('kind_label') or item.get('kind')}〕{item.get('title')}"
                 f"（{item.get('department') or ''}）：{item.get('text') or ''}"
             )
-        return "\n".join(lines)[:TOOL_RESULT_LIMIT], {"kind": "knowledge", "kb": kb}
+        for h in laws:
+            # 引用格式写在工具结果里，模型照抄即可；自己拼容易写成「条例33条」，
+            # 而公文里要的是「《XX条例》第三十三条」。
+            #
+            # 时效必须跟着条文一起给：条文里常写着「自2027年1月1日起施行」「有效期
+            # 至2031年12月31日」，模型看到未来的日期，容易读成「这条已经失效」
+            # 甚至「这样写着，所以还没生效」—— 实际是「已发布、尚未施行」。不带标签，
+            # 它只能自己猜，猜错的方向恰好是最容易被经办人抓住的那个。
+            tag = _law_state_tag(h.get("validity") or {})
+            lines.append(f"〔法条·{tag}〕{h['cite']}：{h['text']}")
+        for h in docs:
+            loc = _doc_loc(h.get("meta") or {})
+            if h.get("role") == "news":
+                # 报道不是规定。标明「仅作参考」是给模型的一句话约束：
+                # 它会把这段当背景写进行文，但不会写成「根据《X》规定」。
+                lines.append(
+                    f"〔政策动态·仅作参考，不作依据〕{h['doc_name']}《{loc}》：{h['text']}"
+                )
+            else:
+                lines.append(f"〔制度〕{h['doc_name']}《{loc}》：{h['text']}")
+        return (
+            "\n".join(lines)[:TOOL_RESULT_LIMIT],
+            {"kind": "knowledge", "kb": kb, "laws": laws, "docs": docs},
+        )
 
     if name == "wemeet_meetings":
         wm = _wemeet()
@@ -1349,6 +1430,23 @@ def _audit_payload(
                     payload["notes"].append(str(item["text"]))
                 if item.get("title"):
                     payload["notes"].append(str(item["title"]))
+            # 法条：条号是数字（「第三十三条」模型常写成「第 33 条」），条文里的
+            # 期限也是数字（「20 个工作日内」「7 个工作日」）。这两类都必须放行 ——
+            # 模型引用条文原文里的期限，是在转述依据，不是报一个自己算的数。
+            # 只把长句当字面量抹是不够的：模型会把「自收到申请之日起 20 个工作日内」
+            # 压成「20 个工作日内答复」，原句对不上，20 就变成无出处的裸数。
+            for h in part.get("laws") or []:
+                payload["notes"].append(str(h.get("cite") or ""))
+                payload["notes"].append(str(h.get("text") or ""))
+                payload["notes"].append(str(h.get("chapter_title") or ""))
+                payload["numbers"].append(float(h.get("no") or 0))
+                payload["numbers"].extend(numgate.numbers_in(h.get("text") or "", with_chinese=True))
+            # 制度与政策动态同理：规则的时限（3 个工作日退回、15/30 日办结）和
+            # 篇目里的数字都是原文里的，模型转述它们不是编数。
+            for h in part.get("docs") or []:
+                payload["notes"].append(str(h.get("doc_name") or ""))
+                payload["notes"].append(str(h.get("text") or ""))
+                payload["numbers"].extend(numgate.numbers_in(h.get("text") or "", with_chinese=True))
         elif part.get("kind") == "list":
             payload["notes"].extend(
                 f"{m['name']}（{m['code']}）" for m in md.list_metrics()

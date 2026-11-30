@@ -85,6 +85,7 @@ import ask as ask_mod  # noqa: E402
 import agent as agent_mod  # noqa: E402
 import attach as ov_attach  # noqa: E402  —— 佐证原件仓库（core/oversight/attach.py）
 import chat  # noqa: E402
+import compass_rules as compass_mod  # noqa: E402
 import docparse  # noqa: E402
 import directives as directives_mod  # noqa: E402
 import extdata as extdata_mod  # noqa: E402  —— 附件表格 × 指标库逐期对照
@@ -100,6 +101,7 @@ import modelcfg  # noqa: E402
 import polish as polish_mod  # noqa: E402
 import oversight as ov  # noqa: E402
 import people  # noqa: E402
+import watch_limits as wl  # noqa: E402
 import proposals as proposals_mod  # noqa: E402
 import saved as saved_mod  # noqa: E402
 import schedule as schedule_mod  # noqa: E402
@@ -112,6 +114,8 @@ import knowledge as knowledge_mod  # noqa: E402
 import experts as expert_mod  # noqa: E402
 import meetplan as meetplan_mod  # noqa: E402
 import rag as rag_mod  # noqa: E402
+import lawbook as law_mod  # noqa: E402  —— 法规条文（按条检索、可引用到第几条）
+import govcrawl as govcrawl_mod  # noqa: E402  —— 政策文件采集（知识库里的「采集更新」）
 import harness as harness_mod  # noqa: E402
 import wemeet as wemeet_mod  # noqa: E402
 import auth  # noqa: E402
@@ -584,6 +588,17 @@ WRITE_POLICY: tuple[tuple[str, str, str | None], ...] = (
     ("POST", r"/api/threads", None),
     ("POST", r"/api/threads/[^/]+/pick", None),  # 换一版答案：只改 picks，不删消息
     ("POST", r"/api/workspace/(watch|follow|layout|feed-seen)", None),
+    # 个人警戒线：按人按指标，谁都能设自己那份（登录后身份由 session 钉住，
+    # 别人的改不了）—— 这是「我的提醒」，不是全市口径，所以不走市领导那一档。
+    ("POST", r"/api/workspace/watch-limits", None),
+    # 罗盘阈值：登记为「登录后按角色判」，闸门这里不拦（None），判断放在 handler 里。
+    # 原因是有两种情况要走同一条路：登录了的人必须是市领导；纯演示浏览（没有 session）
+    # 时按演示身份记账放行 —— 否则「打开就能改一版阈值看看」这件事在演示态就没了。
+    # 一旦登录，身份就是后端签发、改不了的，那时候谁都不能绕过市领导这一档。
+    ("POST", r"/api/compass/rules", None),
+    # 出厂默认关注：和罗盘阈值同一套权限口径 —— 登录后只有市领导能改，
+    # 纯演示浏览按演示身份放行（否则「打开就能试一版默认关注」也没了）。
+    ("POST", r"/api/workspace/watch-defaults", None),
     ("POST", r"/api/saved", None),
     ("POST", r"/api/notify/read", None),
     ("PATCH", r"/api/threads/[^/]+", None),      # handler 内按 owner 过滤
@@ -647,6 +662,8 @@ WRITE_POLICY: tuple[tuple[str, str, str | None], ...] = (
     ("POST", r"/api/notify/config", authz.NOTIFY_CONFIG),
 
     # ── 共享资料库：读不限，写要登录 ──
+    # 采集更新也是往里写（会新增政策文件与法规），口径同上：登录即可。
+    ("POST", r"/api/knowledge/crawl", authz.KNOWLEDGE_WRITE),
     ("POST", r"/api/rag/bases", authz.KNOWLEDGE_WRITE),
     ("POST", r"/api/rag/bases/[^/]+/upload", authz.KNOWLEDGE_WRITE),
     ("POST", r"/api/rag/bases/[^/]+/doc/validity", authz.KNOWLEDGE_WRITE),
@@ -810,12 +827,229 @@ def _kb_doc_kinds() -> dict[str, str]:
         k = str(b.get("kind") or "").strip()
         if not k or k == "doc":
             continue
-        named[k] = str(b.get("label") or k).strip() or k
+        # 同一归类挂了多个库（比如「规范性文件」和「政府文件」都归到「政策文件」）
+        # 时以先出现的 label 为准：库的顺序是建库顺序，稳定，chip 名不会随
+        # 遍历顺序变来变去。
+        named.setdefault(k, str(b.get("label") or k).strip() or k)
     return {**named, "doc": _KB_DOC_LABEL}
 
 
-def _kb_doc_entry(doc: dict[str, Any], body: str) -> dict[str, Any]:
-    """把一篇上传文档装成知识库条目的形状，好让前端一套渲染吃到两种来源。"""
+def _kb_law_entries(q: str = "", limit: int = 0) -> list[dict[str, Any]]:
+    """法条库的条目，装成知识库条目的形状。
+
+    清单模式（不带 q）列**书**：一部法规一条，展开是全书目录太长，正文给前三条
+    当预览。检索模式列**条**：命中哪一条就出哪一条，标题写成「《条例》第三十三条」
+    —— 用户要的是那一条，不是「这本书里有」。
+    """
+    if not q:
+        out = []
+        for b in law_mod.list_books():
+            book = law_mod.get_book(b["id"]) or {}
+            arts = book.get("articles") or []
+            body = "\n".join(f"{a['no_cn']} {a['text']}" for a in arts[:3])
+            if len(arts) > 3:
+                body += f"\n……（全书 {len(arts)} 条，检索时按条给出）"
+            v = b["validity"]
+            out.append(
+                {
+                    "kind": "lawbook",
+                    "kind_label": "法条",
+                    "id": b["id"],
+                    "title": f"《{b['title']}》",
+                    "text": body,
+                    "quote": None,
+                    "validity": v,
+                    "source": {
+                        "department": b.get("issuer") or "",
+                        "report": " · ".join(x for x in (b.get("level"), b.get("doc_no")) if x),
+                        "period": v.get("detail") or b.get("effective_from") or "",
+                        "note": f"{b['chapter_count']} 章 {b['article_count']} 条",
+                    },
+                    "ref": {
+                        "type": "law",
+                        "id": b["id"],
+                        "kb_id": b.get("kb_id") or "",
+                        "doc_id": b.get("doc_id") or "",
+                    },
+                }
+            )
+        return out
+
+    hits = law_mod.search(q, limit=max(1, int(limit or 6)))
+    pairs = _kb_pair_index()
+    out = []
+    for h in hits:
+        book = law_mod.get_book(h["book_id"]) or {}
+        entry = {
+            "kind": "lawbook",
+            "kind_label": "法条",
+            "id": f"{h['book_id']}#{h['no']}",
+            "title": f"《{h['book_short']}》{h['no_cn']}",
+            "text": h["text"],
+            "quote": None,
+            "validity": h["validity"],
+            "score": h["score"],
+            "source": {
+                "department": h.get("chapter_title") or "",
+                "report": " · ".join(x for x in (h.get("level"), h.get("doc_no")) if x),
+                "period": h["validity"].get("detail") or "",
+                "note": f"{h['cite']}｜{h['chapter_title']}",
+            },
+            "ref": {
+                "type": "law",
+                "id": h["book_id"],
+                "no": h["no"],
+                "no_cn": h["no_cn"],
+                "cite": h["cite"],
+                "kb_id": book.get("kb_id") or "",
+                "doc_id": book.get("doc_id") or "",
+            },
+        }
+        # 这部法规有配套的政策解读时，把解读挂到条目上：读条文的人常常想先
+        # 知道「这条改了什么、为什么这么定」，解读是官方写的背景材料。
+        pair = pairs.get(h["book_id"])
+        if pair:
+            entry["pair"] = {**pair, "title": _kb_strip_ext(pair.get("title") or "")}
+            # 备注只留两个字：完整书名按钮上有，重复一遍会把这一行撑成流水账
+            entry["source"]["note"] = f"{entry['source']['note']} · 另有政策解读"
+        out.append(entry)
+    return out
+
+
+def _kb_loc_label(meta: dict[str, Any] | None) -> str:
+    """命中位置的人话：「第二章 · 第五条」「第一章 · 四、严格控制会议」。
+
+    按章切的文件说不出条号，按条切的又不必重复书名 —— 所以只报层级里最有用的
+    那一级：有条号报条号，没有就报小标题，章名两边都带上做定位。
+    """
+    if not meta:
+        return ""
+    chap = str(meta.get("chapter") or "").strip()
+    no = str(meta.get("no_cn") or "").strip()
+    head = str(meta.get("heading") or "").strip()
+    tail = no or head
+    if chap and tail:
+        return f"{chap} · {tail}"
+    return chap or tail
+
+
+# ── 政策解读 ↔ 原文 ───────────────────────────────────────────────────
+# 采集时（tools/gov_crawl.py）把解读页上「相关文件」那一栏带了出来，写成
+# data/crawl/pairs.json。存的是两个网址，不是文档 id —— 文档 id 每重建一次
+# 索引就变，网址不会。这里现算成 id，读的时候才对得上。
+_PAIRS_FILE = ROOT / "data" / "crawl" / "pairs.json"
+_CRAWL_ID_RE = re.compile(r"-\d{5,}\s*$")
+
+
+def _load_pairs() -> list[dict[str, str]]:
+    try:
+        got = json.loads(_PAIRS_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    return [p for p in got if isinstance(p, dict) and p.get("news") and p.get("doc")]
+
+
+def _kb_pair_index() -> dict[str, dict[str, Any]]:
+    """文档 id → 对应的那一边（解读→原文，原文→解读）。
+
+    按文档上的 `source_url` 匹配：采集入库时都带了这个字段，手插的文件没有，
+    那就配不上 —— 宁可不配，也不按书名猜。
+
+    两侧的 id 命名空间不同：解读是 rag 库里的 doc id，原文若条款齐全则进了
+    法条库（`law.json`），id 是 `law_xxx`。所以这里同时索引两张表 —— 只按
+    rag 的文档找，配上的原文永远是找不着的那一半。
+    """
+    pairs = _load_pairs()
+    if not pairs:
+        return {}
+    by_url: dict[str, list[dict[str, Any]]] = {}
+    for d in rag_mod.browse_documents():
+        url = str(d.get("source_url") or "").strip()
+        if url:
+            by_url.setdefault(url, []).append(
+                {
+                    "id": d["id"],
+                    "kind": "rag",
+                    "title": d.get("name") or "",
+                    "kb_id": d["kb_id"],
+                    "kb_name": d.get("kb_name") or "",
+                }
+            )
+    for b in law_mod.list_books():
+        url = str(b.get("source_url") or "").strip()
+        if url:
+            by_url.setdefault(url, []).append(
+                {
+                    "id": b["id"],
+                    "kind": "law",
+                    "title": b.get("title") or "",
+                    "kb_id": "",
+                    "kb_name": "法律法规",
+                }
+            )
+    out: dict[str, dict[str, Any]] = {}
+    for p in pairs:
+        left = by_url.get(str(p["news"])) or []
+        right = by_url.get(str(p["doc"])) or []
+        for a in left:
+            for b in right:
+                out[a["id"]] = {"side": "news", **{k: b[k] for k in ("title", "id", "kind", "kb_id", "kb_name")}}
+        for b in right:
+            for a in left:
+                out[b["id"]] = {"side": "doc", **{k: a[k] for k in ("title", "id", "kind", "kb_id", "kb_name")}}
+        # 对端没入库也要给个去处。多数解读配的原文是一纸「现将《某办法》印发
+        # 给你们」的通知，正文太薄进不了制度库（进了也只是噪音），可它仍是这份
+        # 解读的出处 —— 只留一句「另有原文」却不给链接，等于让人自己去搜。
+        # 站外链接不参与本库检索，所以只放在按钮上，不写进条目正文。
+        for a in left:
+            if str(a["id"]) not in out:
+                out[str(a["id"])] = {
+                    "side": "news", "external": True, "url": str(p["doc"]),
+                    "title": str(p.get("doc_title") or ""), "id": "", "kind": "url",
+                    "kb_id": "", "kb_name": "",
+                }
+        for b in right:
+            if str(b["id"]) not in out:
+                out[str(b["id"])] = {
+                    "side": "doc", "external": True, "url": str(p["news"]),
+                    "title": str(p.get("news_title") or ""), "id": "", "kind": "url",
+                    "kb_id": "", "kb_name": "",
+                }
+    return out
+
+
+def _kb_strip_ext(name: str) -> str:
+    """去掉 `.md` / `.txt` 这类**存储格式**后缀，其余后缀原样留着。
+
+    和前端 `kbTitle()` 同一条判据，只是这里在服务端先做一遍：知识库条目
+    标题、配对按钮上写的名称都走这里，前端那份是给文件头用的。`.txt` 与
+    `.md` 是一回事 —— 采集进来的政策解读就是存成 txt 的，不该让读的人看见。
+    pdf / docx / xlsx 反而要留：那是用户自己文件的名字，去掉就认不出了。
+    """
+    s = str(name or "").strip()
+    low = s.lower()
+    for ext in (".md", ".markdown", ".txt", ".rst"):
+        if low.endswith(ext):
+            s = s[: -len(ext)]
+            break
+    # 采集器为了不撞名，把栏目里的文章 id 缀在文件名尾巴上
+    # （「《某办法》政策解读-623425」）。那是磁盘上的去重手段，不是标题的
+    # 一部分 —— 一屏条目全带着六位数，看着像没处理完的中间文件。
+    # 只认五位以上的纯数字：四位常是年份（「…工作规则-2020」），别误剥。
+    return _CRAWL_ID_RE.sub("", s)
+
+
+def _kb_doc_entry(
+    doc: dict[str, Any],
+    body: str,
+    meta: dict[str, Any] | None = None,
+    hits: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """把一篇上传文档装成知识库条目的形状，好让前端一套渲染吃到两种来源。
+
+    `meta` 是命中块的位置（见 rag.chunk_structured）—— 法规给「第X条」、制度给
+    「第几部分」。定长切的老文件没有这一项，就什么都不说，不编。
+    """
     ts = int(doc.get("created_at") or 0)
     stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "—"
     # 300 字节的文件写「1 KB」是假话，小文件保留一位小数
@@ -840,12 +1074,29 @@ def _kb_doc_entry(doc: dict[str, Any], body: str) -> dict[str, Any]:
         lead.append(v["label"])
     if doc.get("doc_no"):
         lead.append(str(doc["doc_no"]))
+    # 政策动态只作背景，不作出处：报道里「预计」「力争」常被读成规定，
+    # 这一行是提醒也是交代 —— 真要引依据，得去「法律法规」里找那一条。
+    if doc.get("role") == "news":
+        lead.append("政策动态·仅作参考")
+    where = _kb_loc_label(meta)
+    if where:
+        lead.append(where)
+    pair = _kb_pair_index().get(str(doc.get("id") or ""))
+    pair_label = ""
+    if pair:
+        # 配对写在备注里，理由是「这个库还有一份对应材料」属于出处信息，
+        # 不该让阅读的人自己去找。前端照 ref 跳到那一份。
+        # 备注是「子 · 文号 · 字数」这种一行短标签，塞进整条标题会把这一行
+        # 撑成两行流水账 —— 所以只留「原文 / 解读」两个字的标记，具体是哪份
+        # 由按钮上写（按钮底下有 title）。
+        pair_label = "原文" if pair["side"] == "news" else "解读"
+        lead.append(pair_label)
     note = " · ".join(lead + [note])
-    return {
+    entry = {
         "kind": doc.get("kb_kind") or "doc",
         "kind_label": doc.get("kb_label") or _KB_DOC_LABEL,
         "id": doc["id"],
-        "title": doc["name"],
+        "title": _kb_strip_ext(doc["name"]),
         "text": body,
         "quote": None,
         "validity": v,
@@ -858,6 +1109,10 @@ def _kb_doc_entry(doc: dict[str, Any], body: str) -> dict[str, Any]:
         },
         "ref": {"type": "rag", "kb_id": doc["kb_id"], "doc_id": doc["id"]},
     }
+    if pair:
+        # 标题给人看的版式名（按钮上也用得上），路径里的名字留着不动
+        entry["pair"] = {**pair, "title": _kb_strip_ext(pair.get("title") or "")}
+    return entry
 
 
 def _kb_doc_entries(q: str = "", limit: int = 0, kind: str = "") -> list[dict[str, Any]]:
@@ -914,7 +1169,7 @@ def _kb_doc_entries(q: str = "", limit: int = 0, kind: str = "") -> list[dict[st
         doc = by_id.get(doc_id)
         if doc is None:  # 索引里有、控制面没有：已经删过，跳过
             continue
-        e = _kb_doc_entry(doc, h["text"])
+        e = _kb_doc_entry(doc, h["text"], h.get("meta"))
         e["score"] = h["score"]
         out.append(e)
     out.sort(key=lambda e: e["score"], reverse=True)
@@ -1116,6 +1371,128 @@ class Handler(BaseHTTPRequestHandler):
         )
         return {"ok": False, "error": why, "code": "write_denied", "action": action}
 
+    def _compass_rules(self, body: dict) -> None:
+        """改城市罗盘的阈值（基准线 / 关注线 / 预警线），可整份恢复默认。
+
+        权限分两种情形，刻意不是一句 `_gate_write` 能表达的：
+
+        - **有 session**：必须是市领导（authz.COMPASS_CONFIG）。这条线一改，
+          这一屏上「正常/关注/预警」对所有人同时变，属于市级配置。
+        - **没有 session**（纯演示浏览）：按演示身份放行，改动记进审计。
+          演示态本来就没有可信身份，硬拦会让「打开就能试一版阈值」这件事消失；
+          一旦登录，身份来自后端签发的 session，这条路就走不通了。
+
+        业务校验（两条线的大小关系、基准模式是否合法）全在 core/compass_rules.py，
+        这里只把中文原因映射成 400。
+        """
+        scope = self._session_scope()
+        pid = self._person(body)
+        if scope is not None:
+            allowed, why = authz.can(scope, authz.COMPASS_CONFIG)
+            if not allowed:
+                audit.user_event(
+                    str(scope.get("person") or ""), "access.denied",
+                    target=authz.COMPASS_CONFIG,
+                    payload={"path": "/api/compass/rules", "reason": why},
+                )
+                return self._json(
+                    {"ok": False, "error": why, "code": "write_denied",
+                     "action": authz.COMPASS_CONFIG},
+                    403,
+                )
+
+        if body.get("action") == "reset":
+            result = compass_mod.reset(pid)
+            action = "reset"
+        else:
+            result = compass_mod.set_rules(body.get("rules"), pid)
+            action = "set"
+        if not result.get("ok"):
+            return self._json(result, 400)
+
+        # 审计记「改了哪几条线」，不是只记"点了一下"：事后要能回答
+        # 「3 月把招商的预警线从 3 改到 8 的是谁」。
+        audit.user_event(
+            pid, "compass.rules", target=action,
+            payload={"rules": result.get("rules")},
+        )
+        return self._json({"ok": True, "action": action, **result})
+
+    def _watch_defaults(self, body: dict) -> None:
+        """改某个身份的「出厂默认关注」——新看的人先看到哪几项。
+
+        权限口径刻意与 `_compass_rules` 一致，理由也一致：
+
+        - **有 session**：必须是市领导（authz.WATCH_DEFAULTS）。这条改的是
+          「每个身份打开工作台先看到什么」，属于全市默认编排，不该由一个局替别人定。
+        - **没有 session**（纯演示浏览）：按演示身份放行并记审计。演示态本来就没有
+          可信身份，硬拦会让「打开就能试一版默认关注」这件事消失。
+
+        注意边界：**它不覆盖已经自己挑过关注的人**（`people.watch_of` 先看有没有
+        存过 watch）。所以这里改的是「默认」，不是「所有人的现在」—— 想改自己的
+        关注仍然走 /api/workspace/watch。
+        """
+        scope = self._session_scope()
+        pid = self._person(body)
+        if scope is not None:
+            allowed, why = authz.can(scope, authz.WATCH_DEFAULTS)
+            if not allowed:
+                audit.user_event(
+                    str(scope.get("person") or ""), "access.denied",
+                    target=authz.WATCH_DEFAULTS,
+                    payload={"path": "/api/workspace/watch-defaults", "reason": why},
+                )
+                return self._json(
+                    {"ok": False, "error": why, "code": "write_denied",
+                     "action": authz.WATCH_DEFAULTS},
+                    403,
+                )
+
+        if body.get("action") == "reset":
+            result = people.reset_watch_default(pid, pid)
+            action = "reset"
+        else:
+            result = people.set_watch_default(pid, body.get("codes"), pid)
+            action = "set"
+        if not result.get("ok"):
+            return self._json(result, 400)
+
+        # 审计记「默认表变成了哪一组」，不是只记点了一下：事后要能回答
+        # 「谁把市长的默认关注改成了只看三项」。
+        audit.user_event(
+            pid, "workspace.watch_defaults", target=action,
+            payload={"codes": result.get("codes"), "customized": result.get("customized")},
+        )
+        return self._json({"ok": True, "action": action, **result})
+
+    def _watch_limits(self, body: dict) -> None:
+        """设/清某个人的「关注指标警戒线」。
+
+        为什么不用市领导那一档权限：这不是全市口径，是「我自己盯着这个数，
+        掉到多少我要知道」。每个人给自己的关注画线，互不影响 —— 拿全市统一
+        判定去约束个人提醒，等于把两件事混成一件。
+
+        登录后身份由 session 钉住（`_person` 优先取 session），所以改不到别人那份；
+        纯演示浏览按声称的身份放行并记审计，和 /api/workspace/watch 一个口径。
+        """
+        pid = self._person(body)
+        code = str(body.get("code") or "").strip()
+        if body.get("action") == "clear":
+            result = wl.clear(pid, code or None)
+            action = f"clear:{code}" if code else "clear:all"
+        else:
+            result = wl.set_line(pid, code, body.get("line"))
+            action = f"set:{code}"
+        if not result.get("ok"):
+            return self._json(result, 400)
+        # 记「谁的哪一项画到多少」，不是只记点了一下 —— 事后要能回答
+        # 「这条线是谁设的、什么时候设的」。
+        audit.user_event(
+            pid, "workspace.watch_limit", target=action,
+            payload={"code": code, "line": body.get("line")},
+        )
+        return self._json(result)
+
     def _read_scope(self) -> tuple[str | None, set[str] | None]:
         """读收窄用的 (pid, scope)。和写操作不同，读是「有身份就收窄、没身份保持现状」。
 
@@ -1303,6 +1680,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/overview":
                 return self._json({"ok": True, **wb.overview()})
 
+            if path == "/api/compass/rules":
+                # 和 /api/overview 里的 compass_rules 同源（都是 workbench.compass_view），
+                # 设置面板单独刷新时不会拿到另一份默认值。
+                return self._json({"ok": True, **wb.compass_view()})
+
             if path == "/api/focus":
                 # 民情焦点明细：罗盘卡只给标题和标签，弹窗要详情/工单/渠道/焦点词/走势。
                 # 与 /api/overview 里的 focus 同源（都是 workbench.focus()），不会两处不一致。
@@ -1310,6 +1692,25 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/workspace":
                 return self._json({"ok": True, **wb.workspace(self._person())})
+
+            if path == "/api/workspace/watch-defaults":
+                # 出厂默认关注：这一身份「新看的人先看到什么」。和 /api/workspace
+                # 里 person.watch_default 同源（都走 people.watch_default_view）。
+                pid = self._person()
+                return self._json(
+                    {
+                        "ok": True,
+                        "max_watch": people.MAX_WATCH,
+                        "catalog": wb.metric_catalog(people.watch_of(pid)),
+                        "person": people.find(pid) or {},
+                        **people.watch_default_view(pid),
+                    }
+                )
+
+            if path == "/api/workspace/watch-limits":
+                # 关注指标的个人警戒线（按人按指标）。和罗盘阈值不是一回事：
+                # 那套是全市统一判定，这套是「我自己的提醒」，所以不要求市领导。
+                return self._json({"ok": True, **wl.view(self._person())})
 
             if path == "/api/people":
                 # 带上 role：前端据此决定要不要显示「城市罗盘」。登录态以 session 里的
@@ -1456,6 +1857,10 @@ class Handler(BaseHTTPRequestHandler):
             # 不带 q 就是清单（`knowledge.browse`）：知识库页面先列目录再搜。
             # 两条路共用一个端点，因为对页面来说它们是同一个列表的两种填充方式，
             # 分成两个接口会让「搜完清空搜索框」变成一次额外的请求。
+            if path == "/api/knowledge/crawl":
+                # 采集是异步的：起进程就返回，前端轮询这条查进度
+                return self._json(govcrawl_mod.status())
+
             if path == "/api/knowledge":
                 qs = parse_qs(urlparse(self.path).query)
                 q = str((qs.get("q") or [""])[0]).strip()
@@ -1469,6 +1874,12 @@ class Handler(BaseHTTPRequestHandler):
                 counts: dict[str, int] = {}
                 for e in idx:
                     counts[e["kind"]] = counts.get(e["kind"], 0) + 1
+                # 法条是系统里的一套结构（不是上传文件），单独计数、单独一个 chip。
+                # 计数单位是「部」不是「条」：清单里一部法规占一行，算 56 条会让
+                # chip 上的数看着像有 56 份文件。
+                law_books = law_mod.list_books()
+                if law_books:
+                    counts["lawbook"] = len(law_books)
                 # 上传文档不受身份收窄（沿用资料库原有的读口径：演示态不收窄），
                 # 所以单独数一遍，不从 idx 里推。按归类分别数：挂了「重点领域」的
                 # 库不该再算进「上传文档」，否则 chip 上的数加起来比「全部」还多。
@@ -1478,10 +1889,18 @@ class Handler(BaseHTTPRequestHandler):
                     counts[dk] = counts.get(dk, 0) + 1
                 kinds_meta = [{"id": k, "label": v} for k, v in doc_kinds.items()]
                 is_doc_kind = kind in doc_kinds
+                is_law = kind == "lawbook"
                 if not q:
-                    items = [] if is_doc_kind else knowledge_mod.browse(person, kind or None)
-                    if is_doc_kind or not kind:
-                        items += _kb_doc_entries(kind=kind)
+                    if is_law:
+                        items = _kb_law_entries()
+                    else:
+                        items = [] if is_doc_kind else knowledge_mod.browse(person, kind or None)
+                        if is_doc_kind or not kind:
+                            items += _kb_doc_entries(kind=kind)
+                        # 「全部」里也要出现法条，否则它只能靠 chip 才找得到，
+                        # 等于默认视图里没有法规这一层。
+                        if not kind:
+                            items += _kb_law_entries()
                     return self._json(
                         {
                             "ok": True,
@@ -1497,14 +1916,33 @@ class Handler(BaseHTTPRequestHandler):
                             "hits": [],
                         }
                     )
-                pool = [e for e in idx if e["kind"] == kind] if kind else idx
-                items = [] if is_doc_kind else knowledge_mod.search_in(pool, q, limit)
-                if is_doc_kind or not kind:
-                    # 两路分数不同源：系统记录是「余弦 + 硬信号」（编号精确命中能
-                    # 加到 1.0），上传文档是纯余弦。合并排序时系统记录天然靠前，
-                    # 这是想要的次序 —— 台账/口径是现成的答案，文件是要读的原文。
-                    items = items + _kb_doc_entries(q, limit, kind=kind)
-                    items.sort(key=lambda e: float(e.get("score") or 0), reverse=True)
+                if is_law:
+                    items = _kb_law_entries(q, limit)
+                else:
+                    pool = [e for e in idx if e["kind"] == kind] if kind else idx
+                    items = [] if is_doc_kind else knowledge_mod.search_in(pool, q, limit)
+                    if is_doc_kind or not kind:
+                        # 两路分数不同源：系统记录是「余弦 + 硬信号」（编号精确命中能
+                        # 加到 1.0），上传文档是纯余弦。合并排序时系统记录天然靠前，
+                        # 这是想要的次序 —— 台账/口径是现成的答案，文件是要读的原文。
+                        items = items + _kb_doc_entries(q, limit, kind=kind)
+                        items.sort(key=lambda e: float(e.get("score") or 0), reverse=True)
+                    if not kind:
+                        # 法条一路是 BM25，分值和上面两路不同源，但都在 0—2 之间，
+                        # 混排后法规原文往往正是用户要的依据，排前面不冤。
+                        # 限 3 条：法规命中常常是连续的几条（同章同主题），一次把
+                        # 六格占满，台账和口径就挤没了 —— 那是「依据齐了、事没答」。
+                        laws = _kb_law_entries(q, min(limit, 3))
+                        # 同一部法规会同时以「法条」和「全文」两种形态命中：法条说
+                        # 「第五十九条写了什么」，全文句说「这份文件里有」。问的人
+                        # 要的是前者，后者在六格里占位纯属重复。命中法条的那几部，
+                        # 把它的全文条目去掉 —— 想读全文，法条条目上就有入口。
+                        cited = {str((e.get("ref") or {}).get("doc_id") or "") for e in laws}
+                        cited.discard("")
+                        if cited:
+                            items = [e for e in items if str(e.get("id") or "") not in cited]
+                        items = items + laws
+                        items.sort(key=lambda e: float(e.get("score") or 0), reverse=True)
                 return self._json(
                     {
                         "ok": True,
@@ -1587,6 +2025,11 @@ class Handler(BaseHTTPRequestHandler):
                 view = rag_mod.doc_view(parts[0], doc_id, q)
                 if view is None:
                     return self._json({"ok": False, "error": "doc_not_found"}, 404)
+                # 阅读视图也要能告诉人「这份解读有配套原文」。配对按文档 id 算，
+                # 和清单用的是同一张表，不另写一套匹配规则。
+                pair = _kb_pair_index().get(doc_id)
+                if pair and isinstance(view.get("doc"), dict):
+                    view["doc"]["pair"] = pair
                 return self._json(view)
 
             # 页面图：?doc=<id>&p=<页码>，回 PNG。
@@ -1947,6 +2390,24 @@ class Handler(BaseHTTPRequestHandler):
                 modelcfg.set_active(ref)
                 return self._json({"ok": True, "active": modelcfg.active_ref()})
 
+            # ---- 政策文件采集：知识库里那个「采集更新」按钮 ----
+            # 起子进程就返回，不等抓完（一次两三分钟，等在这里会把整个服务卡住）。
+            # 已在跑时不会起第二个：两站打的是同一批网址，并行只会更快被 WAF 拦。
+            if path == "/api/knowledge/crawl":
+                scope = self._session_scope()
+                who = str((scope or {}).get("person") or self._person() or "")
+                raw_due = body.get("due")
+                try:
+                    due_hours = max(0.0, float(raw_due)) if raw_due not in (None, "") else 0.0
+                except (TypeError, ValueError):
+                    due_hours = 0.0
+                got = govcrawl_mod.start(due_hours=due_hours, who=who)
+                if got.get("started"):
+                    audit.user_event(who or "anonymous", "knowledge.crawl", "gov_crawl",
+                                     {"due_hours": due_hours})
+                    return self._json({**got, **govcrawl_mod.status()})
+                return self._json(got)
+
             # ---- 资料库（通用文档 RAG）----
             if path == "/api/rag/bases":
                 name = str(body.get("name") or "").strip()
@@ -2037,6 +2498,19 @@ class Handler(BaseHTTPRequestHandler):
                     # 自相矛盾），不是答案、不是这个人的会话，一律到这里。
                     return self._json({"ok": False, "error": "answer_not_switchable"}, 404)
                 return self._json({"ok": True, **got})
+
+            # ---- 城市罗盘：阈值规则（基准 / 关注线 / 预警线） ----
+            # 权限与校验都在 _compass_rules 里，这里只做分发。
+            if path == "/api/compass/rules":
+                return self._compass_rules(body)
+
+            # ---- 个人工作台：出厂默认关注（每个身份默认看哪几项） ----
+            if path == "/api/workspace/watch-defaults":
+                return self._watch_defaults(body)
+
+            # ---- 个人工作台：关注指标的警戒线（按人按指标） ----
+            if path == "/api/workspace/watch-limits":
+                return self._watch_limits(body)
 
             # ---- 个人工作台：关注列表整份替换 ----
             # 校验全在 core/people.set_watch 里，这里只把中文原因映射成 400。
@@ -2542,6 +3016,26 @@ class Handler(BaseHTTPRequestHandler):
                 if not result.get("ok"):
                     return self._json({"ok": False, "error": result.get("error")}, 404 if "not_found" in str(result.get("error")) else 409)
                 return self._json({"ok": True, "item": result["item"]})
+
+            # ---- 资料库：改库名 / 说明 / 归类 ----
+            # 归类只影响清单页分到哪个 chip。传 kind:"" 是「摘掉归类」，
+            # 不传是「不动」—— 两者语义不同，不能合并成同一个默认值。
+            parts = _parts(path, "/api/rag/bases/")
+            if len(parts) == 1:
+                base = None
+                try:
+                    base = rag_mod.update_base(
+                        parts[0],
+                        name=body.get("name"),
+                        description=body.get("description"),
+                        kind=body.get("kind"),
+                        label=body.get("label"),
+                    )
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                if base is None:
+                    return self._json({"ok": False, "error": "base_not_found"}, 404)
+                return self._json({"ok": True, "base": base, "bases": rag_mod.list_bases()})
             self.send_error(404)
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()

@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT / "core" / "metrics"))
 
 import mockdata as md  # noqa: E402
 import store  # noqa: E402
+import watch_defaults as wdef  # noqa: E402
 
 STORE_NAME = "workspaces"
 # 上限 8：现有指标一共 11 个，全关注等于把罗盘搬到工作台，"关注"就没意义了。
@@ -180,12 +181,28 @@ PEOPLE: tuple[dict[str, Any], ...] = DEMO_PEOPLE + tuple(_unit_account(*row) for
 
 # 四个身份的关注范围刻意不同：市长看总量，常务看投资工业，局长看空气与投诉，
 # 秘书看「这几天要盯的进度与办结」。
+#
+# 这张表是**内置默认**，不是唯一来源：`watch_defaults` 可按身份覆盖它
+# （界面上「改出厂默认」）。改这里的值仍然对没配过覆盖的身份立刻生效，
+# 所以两处都不算"死代码"。
 DEFAULT_WATCH: dict[str, list[str]] = {
     "mayor": ["GDP_TOTAL", "GY_VA_GROWTH", "BUDGET_REV", "TZ_12345_CLOSURE", "FAI_GROWTH", "AQI_GOOD_DAYS"],
     "vmayor": ["FAI_GROWTH", "FAI_PROGRESS", "INVEST_SIGNED", "GY_VA_GROWTH", "BUDGET_REV"],
     "bureau": ["AQI_GOOD_DAYS", "TZ_12345_CLOSURE", "GY_VA_GROWTH"],
     "secretary": ["FAI_PROGRESS", "TZ_12345_CLOSURE", "LIVELIHOOD_DONE", "GY_VA_GROWTH"],
 }
+
+
+def builtin_watch(pid: str | None) -> list[str]:
+    """代码里那张内置表。给界面显示「恢复默认会回到哪一组」用。"""
+    return list(DEFAULT_WATCH.get(resolve(pid), []))
+
+
+def default_watch(pid: str | None) -> list[str]:
+    """该身份生效的出厂默认：配过覆盖就用覆盖，否则用内置表。"""
+    key = resolve(pid)
+    return wdef.defaults_of(key, DEFAULT_WATCH.get(key, []))
+
 
 DEFAULT_PERSON = "mayor"
 
@@ -276,7 +293,8 @@ def watch_of(pid: str | None) -> list[str]:
     stored = _doc()["people"].get(key) or {}
     codes = stored.get("watch")
     if not isinstance(codes, list) or not all(isinstance(c, str) for c in codes):
-        return list(DEFAULT_WATCH.get(key, []))
+        # 没自己挑过 → 出厂默认（内置表，可被「改出厂默认」覆盖）
+        return default_watch(key)
     # 指标字典删过的话，旧配置里的死号不该继续显示
     return [c for c in codes if c in md.METRICS]
 
@@ -310,7 +328,8 @@ def set_watch(pid: str | None, codes: Any) -> dict[str, Any]:
             return {"people": people}
 
         store.update(STORE_NAME, _drop, {})
-        return {"ok": True, "person": key, "watch": list(DEFAULT_WATCH.get(key, [])), "count": len(DEFAULT_WATCH.get(key, [])), "reset": True}
+        base = default_watch(key)
+        return {"ok": True, "person": key, "watch": base, "count": len(base), "reset": True}
 
     if not isinstance(codes, list):
         return {"ok": False, "error": "codes 必须是数组。"}
@@ -562,6 +581,23 @@ def mark_seen(pid: str | None, keys: Any) -> dict[str, Any]:
     return {"ok": True, "person": key, "marked": len(clean), "seen": len(seen_of(key))}
 
 
+def watch_default_view(pid: str | None) -> dict[str, Any]:
+    """这一身份的出厂默认关注：生效值 / 内置值 / 有没有被改过。"""
+    key = resolve(pid)
+    return wdef.view(key, DEFAULT_WATCH.get(key, []))
+
+
+def set_watch_default(pid: str | None, codes: Any, by: str = "") -> dict[str, Any]:
+    """改出厂默认。只影响**没自己挑过关注**的人（见 watch_of 的注释）。"""
+    key = resolve(pid)
+    return wdef.save(key, codes, DEFAULT_WATCH.get(key, []), by, limit=MAX_WATCH)
+
+
+def reset_watch_default(pid: str | None, by: str = "") -> dict[str, Any]:
+    key = resolve(pid)
+    return wdef.reset(key, DEFAULT_WATCH.get(key, []), by)
+
+
 def meta(pid: str | None) -> dict[str, Any]:
     """界面要用的整块身份信息：是谁 + 关注什么 + 上限 + 分管哪些单位。"""
     key = resolve(pid)
@@ -572,6 +608,9 @@ def meta(pid: str | None) -> dict[str, Any]:
         "watch": watch,
         "count": len(watch),
         "max_watch": MAX_WATCH,
+        # 出厂默认（这一身份「新看的人先看到什么」）：界面上的「改出厂默认」要显示
+        # 现在生效的是哪一组、内置的是哪一组，两个都从 watch_defaults 派生
+        "watch_default": watch_default_view(key),
         # 手动跟进清单 + 板块布局：和 watch 一样按人存，界面据此渲染与回显
         "follow": follow_of(key),
         "max_follow": MAX_FOLLOW,

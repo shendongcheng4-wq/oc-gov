@@ -24,10 +24,12 @@ sys.path.insert(0, str(ROOT / "core"))
 sys.path.insert(0, str(ROOT / "core" / "metrics"))
 sys.path.insert(0, str(ROOT / "core" / "oversight"))
 
+import compass_rules as cr  # noqa: E402
 import mockdata as md  # noqa: E402
 import oversight as ov  # noqa: E402
 import people  # noqa: E402
 import saved as saved_mod  # noqa: E402
+import watch_limits as wl  # noqa: E402
 
 CITY = "溧阳市"
 
@@ -90,6 +92,10 @@ def kpis(codes: list[str] | None = None) -> list[dict[str, Any]]:
                 "name": r["name"],
                 "value": r["value"],
                 "unit": r["unit"],
+                # 方向：positive = 越大越好，negative = 越大越差（失业率）。
+                # 前端画警戒线时要靠它说「低于线报警」还是「高于线报警」，
+                # 不能在前端按指标名猜。
+                "direction": metric["direction"],
                 "display": f"{r['value']:,}" if r["unit"] == "亿元" else f"{r['value']:g}",
                 "yoy_text": yoy_text,
                 "yoy_tone": yoy_tone,
@@ -159,17 +165,174 @@ def _value_bar(kind: str, value: float, ref: float, bench: str, note: str = "", 
     }
 
 
-def _status_by_gap(gap: float, warn_at: float = -3.0) -> tuple[str, str]:
+def _status_by_gap(
+    gap: float,
+    watch_gap: float = 0.0,
+    warn_gap: float = 3.0,
+) -> tuple[str, str]:
     """卡片状态与条上刻度必须说同一件事。
 
-    gap = 实际 − 基准（百分点）。以前五张卡各用各的阈值：招商 70%、民生 80%、
-    重大 任何为负就预警 —— 结果招商条比时序刻度短 5.6 pct 还挂「正常」，
-    重大只差 1.6 pct 却挂「预警」。刻度线一画出来，这种不一致就藏不住了，
-    所以统一成：达到基准=正常，落后 3 pct 内=关注，超过=预警。
+    gap = 实际 − 基准（百分点），基准与两条线都来自 `core/compass_rules.py`：
+
+    - gap ≥ −watch_gap          → 正常（watch_gap 是容许落后的宽度，默认 0）
+    - −warn_gap < gap < −watch_gap → 关注
+    - gap ≤ −warn_gap           → 预警
+
+    以前五张卡各用各的阈值：招商 70%、民生 80%、重大任何为负就预警 —— 结果
+    招商条比时序刻度短 5.6 pct 还挂「正常」，重大只差 1.6 pct 却挂「预警」。
+    刻度线一画出来，这种不一致就藏不住了，所以统一成一条规则；现在两条线由
+    用户自己定，但**判定只有这一处** —— 卡片状态、条的颜色、越线提示都从它来。
     """
-    if gap >= 0:
+    if gap >= -watch_gap:
         return "正常", "ok"
-    return ("预警", "warn") if gap <= warn_at else ("关注", "warn")
+    return ("预警", "warn") if gap <= -warn_gap else ("关注", "warn")
+
+
+def _limit_block(code: str, value: float, unit: str, line: float) -> dict[str, Any]:
+    """关注卡上的个人警戒线 —— 只回答「这个数掉到我画的线下面了没有」。
+
+    和上面 `_status_by_gap` 是两套：那条是全市统一口径（五张板块卡共用，
+    量的是「落后基准多少 pct」），这条是按人按指标的提醒，量的是**指标自己的
+    单位**（办结率差 0.7 pct、财政收入差 3.2 亿元）。同一个指标两处结论可以不同，
+    因为问的不是同一件事。
+
+    方向取自指标字典的 `direction`：失业率这类 negative 指标是高于线才越线。
+    """
+    direction = md.METRICS[code]["direction"]
+    sign = 1.0 if direction == "positive" else -1.0
+    short = round((value - line) * sign, 2)
+    crossed = short < 0
+    unit_word = "pct" if unit == "%" else unit
+    line_txt = f"{line:g}%" if unit == "%" else f"{line:g} {unit}"
+    up, down = ("高于", "低于") if direction == "positive" else ("低于", "高于")
+    text = (
+        f"{down}警戒线 {line_txt}（差 {abs(short):g} {unit_word}）"
+        if crossed
+        else f"{up}警戒线 {line_txt}（超 {abs(short):g} {unit_word}）"
+    )
+    return {
+        "line": line,
+        "line_text": line_txt,
+        "crossed": crossed,
+        "gap": short,
+        "text": text,
+        # 卡上那枚徽标不在这里拼：`_watch_state` 要把个人线和全市口径放在一起取舍，
+        # 结论（正常/越警戒/关注/预警）只有它一处说了算，这里只管「越没越线」。
+        "direction": direction,
+        "unit": unit,
+    }
+
+
+def _watch_state(
+    limit: dict[str, Any] | None,
+    board: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """关注卡上的状态徽标 —— 这张卡的数，到底算不算正常。
+
+    卡片上没有徽标时，读者只能自己对着同比药丸猜「这算好还是不好」，
+    而罗盘卡早就把答案写在右上角了。两处看同一个数，结论不该一处有一处没有。
+
+    三档来源答的是三个不同的问题，能同时存在正是它们各管一段的原因：
+
+    1. 本人画过线 → 先看越没越（「我要盯的那条线」）。这是本人的指令，
+       优先级最高；全市口径的结论不一致时，写进 tooltip 而不是改徽标颜色。
+    2. 没画线，但这项在罗盘板块里 → 直接用板块的判定（全市统一口径），
+       同一期同一个数，工作台和罗盘不能给出两种颜色。
+    3. 两样都没有 → 明说「未设线」，不留白。留白会被读成「这张卡不管事」，
+       可右上角那个滑杆本来就是留给它用的。
+    """
+    if limit:
+        # 未越线时也把线报出来：只说「正常」不交代拿什么判的，等于让人信一个黑箱。
+        # 全市口径只要存在就并列 —— 两条线常常一个松一个紧，读者看到「个人说正常、
+        # 全市说预警」时必须能当场看出这是两套判据，而不是以为哪边算错了。
+        why = f"本人设的警戒线 {limit['line_text']}：当前{limit['text']}"
+        if board:
+            why += f"；按全市口径：{board['status_why']}"
+        return {
+            "label": "越警戒" if limit["crossed"] else "正常",
+            "tone": "danger" if limit["crossed"] else "ok",
+            "why": why,
+            "source": "person",
+        }
+    if board:
+        # 板块卡的 tone 只有 ok/warn 两档，红是前端按「预警」三个字另配的；
+        # 徽标这边直接把「预警」落到 danger，两处颜色才对得上。
+        return {
+            "label": board["status"],
+            "tone": "danger" if board["status"] == "预警" else board["status_tone"],
+            "why": f"全市口径（与罗盘同一判定）：{board['status_why']}",
+            "source": "compass",
+        }
+    return {
+        "label": "未设线",
+        "tone": "muted",
+        "why": "这项没有年度目标可对，也没设个人警戒线；点右上角滑杆给它定一条，越线就会在卡上标红",
+        "source": "none",
+    }
+
+
+def _customized(key: str, rule: dict[str, Any]) -> bool:
+    """这条规则是不是改过默认值（界面据此打「自定」标）。"""
+    base = cr.DEFAULT_RULES[key]
+    return any(rule[f] != base[f] for f in ("bench", "bench_value", "watch_gap", "warn_gap"))
+
+
+def _bench_point(
+    key: str,
+    rule: dict[str, Any],
+    target: float | None,
+    elapsed: float,
+) -> tuple[float, str] | None:
+    """把一条规则解析成「刻度画在哪 + 它叫什么」。
+
+    三种基准的语义**跟卡片的轴绑定**，不能只看模式名：
+
+    - 增速轴（经济运行）：条 = 增速本身，基准是「增速的线」。年度目标 6.5%
+      就直接是 6.5，不是 100%。
+    - 完成率轴（招商 / 重大 / 民生）：条 = 完成率 0—100%。这里的「年度目标」
+      等于 100%（把全年任务做完），不能拿「121 个项目」当刻度 —— 那会把条
+      画到 100% 以外去。
+    - 当期水平轴（社会治理）：办结率本身就是 0—100% 的水平值，没有年度目标，
+      默认是一条固定的考核线。
+
+    返回 None 表示这条规则在这张卡上落不了地（比如指标字典里没配 target），
+    调用方要退回默认基准，而不是编一个数出来。
+    """
+    meta = cr.board_meta(key)
+    base = cr.DEFAULT_RULES[key]
+    mode = rule["bench"]
+    custom = _customized(key, rule)
+
+    if mode == cr.BENCH_PROGRESS:
+        return float(elapsed), f"时序 {elapsed:.0f}%"
+
+    if mode == cr.BENCH_TARGET:
+        if key == "economy":
+            # 只有增速轴要真去取年度目标；完成率轴上的「年度目标」恒等于 100%
+            if target is None:
+                return None
+            return float(target), f"目标 {target:g}%"
+        return 100.0, "年度目标 100%"
+
+    if not isinstance(rule.get("bench_value"), (int, float)) or isinstance(rule.get("bench_value"), bool):
+        return None  # 自定义基准没有值：交给调用方退回默认规则，不拿 0 去比
+    value = float(rule["bench_value"])
+    word = "自定" if custom else meta["bench_word"]
+    return value, f"{word} {value:g}%"
+
+
+def _why_with_rule(why: str, key: str, rule: dict[str, Any], bench_label: str) -> str:
+    """判据后面挂一句阈值，只在用户改过默认值时挂。
+
+    没改过就不说 —— 五张卡每张都顶一句「阈值 0 / 3 pct」会把真正的判据挤掉；
+    改过就必须说，否则「为什么 4.1 pct 才预警」在页面上找不到答案。
+    """
+    if not _customized(key, rule):
+        return why
+    return (
+        f"{why}（自定阈值：基准 {bench_label}，"
+        f"落后超 {rule['watch_gap']:g} pct 关注、超 {rule['warn_gap']:g} pct 预警）"
+    )
 
 
 def _board(
@@ -184,6 +347,10 @@ def _board(
     status_why: str,
     trend: list[float],
     bar: dict[str, Any] | None = None,
+    rule: dict[str, Any] | None = None,
+    bench: float | None = None,
+    bench_label: str = "",
+    gap: float | None = None,
 ) -> dict[str, Any]:
     m = md.METRICS[code]
     r = md.query_metric(code, None, 6)
@@ -201,6 +368,22 @@ def _board(
         "status": status,
         "status_tone": status_tone,
         "status_why": status_why,
+        # 这一张卡是按什么判的：基准、两条线、是不是改过默认。原样带出去，
+        # 前端设置弹窗打开时不必再猜「当前这条线是多少」。
+        "rule": {
+            "bench": (rule or {}).get("bench", ""),
+            "bench_value": (round(bench, 2) if bench is not None else None),
+            "bench_label": bench_label,
+            "watch_gap": (rule or {}).get("watch_gap", 0.0),
+            "warn_gap": (rule or {}).get("warn_gap", 3.0),
+            "customized": _customized(key, rule) if rule else False,
+        },
+        # 越线了就带上这一条，跨线多少一并说清；没越线是 null（前端据此不画提示）
+        "crossed": (
+            {"level": status, "gap": round(gap, 2)}
+            if (gap is not None and status != "正常")
+            else None
+        ),
         "trend": [p["value"] for p in r["series"]],
         "trend_labels": [p["label"] for p in r["series"]],
         # 板块卡上的「数据截至」只说了月份，没说是不是单月口径；和 KPI 卡同一套标记
@@ -227,18 +410,33 @@ def boards() -> list[dict[str, Any]]:
     elapsed = month / 12 * 100
     span_txt = f"1—{month} 月"
 
-    # 1) 经济运行 —— 规上工业增加值增速 对比 年度目标
+    # 阈值一次性读出来：五张卡必须用同一份快照判，中途被改写的话，
+    # 会出现「这张按旧的、那张按新的」——同一屏自相矛盾。
+    rules = cr.load()
+
+    # 1) 经济运行 —— 规上工业增加值增速 对比 基准（默认年度目标）
     # 增速是「数值」，不是「完成率」：条画成 132% 只能截断，截断后和刚好达标一个样。
-    # 所以走数值轴，条 = 实际增速，刻度线 = 目标增速，超没超一眼能看出来。
+    # 所以走数值轴，条 = 实际增速，刻度线 = 基准，超没超一眼能看出来。
     gy = md.query_metric("GY_VA_GROWTH", None, 6)
-    target = gy["target"]
-    over = round(gy["value"] - target, 2)
-    rate = gy["value"] / target * 100
+    rule = rules["economy"]
+    got = _bench_point("economy", rule, gy.get("target"), elapsed)
+    if got is None:
+        # 指标字典漏配 target：退回时序进度，至少还在按一个说得通的基准判。
+        # 不能拿 0 顶 —— 那会把每一期都判成「超额完成」，页面还一脸正常。
+        rule = {**cr.DEFAULT_RULES["economy"], "bench": cr.BENCH_PROGRESS}
+        got = (float(elapsed), f"时序 {elapsed:.0f}%")
+    bench, bench_lbl = got
+    over = round(gy["value"] - bench, 2)
+    rate = gy["value"] / bench * 100 if bench else 0.0
     bar = _value_bar(
-        "达标度", gy["value"], target, f"目标 {target:g}%",
-        note=f"实际 {gy['value']:g}%，年度目标 {target:g}%，达标度 {rate:.0f}%",
+        "达标度", gy["value"], bench, bench_lbl,
+        note=f"实际 {gy['value']:g}%，{bench_lbl}，达标度 {rate:.0f}%",
     )
-    st, tone = _status_by_gap(over)
+    st, tone = _status_by_gap(over, rule["watch_gap"], rule["warn_gap"])
+    why = (
+        f"{gy['period_label']}当月增速 {gy['value']:g}%，{bench_lbl}，"
+        f"{'高于' if over >= 0 else '低于'}基准 {abs(over):g} pct（达标度 {rate:.0f}%）"
+    )
     out.append(
         _board(
             "economy", "经济运行", "GY_VA_GROWTH",
@@ -247,26 +445,38 @@ def boards() -> list[dict[str, Any]]:
             progress=bar["fill"],
             status=st,
             status_tone=tone,
-            status_why=(
-                f"{gy['period_label']}当月增速 {gy['value']:g}%，年度目标 {target:g}%，"
-                f"{'高于' if over >= 0 else '低于'}目标 {abs(over):g} pct（达标度 {rate:.0f}%）"
-            ),
+            status_why=_why_with_rule(why, "economy", rule, bench_lbl),
             trend=[],
             bar=bar,
+            rule=rule,
+            bench=bench,
+            bench_label=bench_lbl,
+            gap=over,
         )
     )
 
-    # 2) 招商引资 —— 新签约项目数 对比 时序进度（年中拿年度目标当基准没有意义）
+    # 2) 招商引资 —— 新签约项目数 对比 基准（默认时序进度：年中拿年度目标当基准，
+    # 每张卡全年都是「预警」，等于没有信号）
     inv = md.query_metric("INVEST_SIGNED", None, 6)
     tgt = inv["target"]
-    rate = inv["value"] / tgt * 100
-    gap = round(rate - elapsed, 1)
+    rule = rules["invest"]
+    bench, bench_lbl = _bench_point("invest", rule, tgt, elapsed) or _bench_point(
+        "invest", cr.DEFAULT_RULES["invest"], tgt, elapsed
+    )
+    rate = inv["value"] / tgt * 100 if tgt else 0.0
+    gap = round(rate - bench, 1)
     bar = _pct_bar(
-        "完成率", rate, elapsed, f"时序 {elapsed:.0f}%",
-        note=f"已完成年度目标 {rate:.0f}%，{span_txt}时序进度 {elapsed:.0f}%，"
+        "完成率", rate, bench, bench_lbl,
+        note=f"已完成年度目标 {rate:.0f}%，{bench_lbl}，"
              f"{'快' if gap >= 0 else '慢'} {abs(gap):.1f} pct",
     )
-    st, tone = _status_by_gap(gap)
+    st, tone = _status_by_gap(gap, rule["watch_gap"], rule["warn_gap"])
+    why = (
+        f"年度目标 {tgt} 个，已完成 {inv['value']} 个（{rate:.1f}%），{span_txt}时序进度 {elapsed:.0f}%"
+        if rule["bench"] == cr.BENCH_PROGRESS
+        else f"年度目标 {tgt} 个，已完成 {inv['value']} 个（{rate:.1f}%），"
+             f"{'超出' if gap >= 0 else '落后'}{bench_lbl} {abs(gap):g} pct"
+    )
     out.append(
         _board(
             "invest", "招商引资", "INVEST_SIGNED",
@@ -275,21 +485,34 @@ def boards() -> list[dict[str, Any]]:
             progress=bar["fill"],
             status=st,
             status_tone=tone,
-            status_why=f"年度目标 {tgt} 个，已完成 {inv['value']} 个（{rate:.1f}%），{span_txt}时序进度 {elapsed:.0f}%",
+            status_why=_why_with_rule(why, "invest", rule, bench_lbl),
             trend=[],
             bar=bar,
+            rule=rule,
+            bench=bench,
+            bench_label=bench_lbl,
+            gap=gap,
         )
     )
 
-    # 3) 重大项目 —— 投资完成率 对比 时序进度
+    # 3) 重大项目 —— 投资完成率 对比 基准（默认时序进度）
     fai = md.query_metric("FAI_PROGRESS", None, 6)
-    gap = round(fai["value"] - elapsed, 1)
+    rule = rules["project"]
+    bench, bench_lbl = _bench_point("project", rule, None, elapsed) or _bench_point(
+        "project", cr.DEFAULT_RULES["project"], None, elapsed
+    )
+    gap = round(fai["value"] - bench, 1)
     bar = _pct_bar(
-        "完成率", fai["value"], elapsed, f"时序 {elapsed:.0f}%",
-        note=f"年度投资完成率 {fai['value']:g}%，{span_txt}时序进度 {elapsed:.0f}%，"
+        "完成率", fai["value"], bench, bench_lbl,
+        note=f"年度投资完成率 {fai['value']:g}%，{bench_lbl}，"
              f"{'快' if gap >= 0 else '慢'} {abs(gap):g} pct",
     )
-    st, tone = _status_by_gap(gap)
+    st, tone = _status_by_gap(gap, rule["watch_gap"], rule["warn_gap"])
+    why = (
+        f"累计完成率 {fai['value']:g}%，{'低于' if gap < 0 else '高于'}{bench_lbl} "
+        f"的 {abs(gap):g} pct（{span_txt}时序进度 {elapsed:.0f}%）"
+        + ("，滞后项目需跟进" if gap < 0 else "")
+    )
     out.append(
         _board(
             "project", "重大项目", "FAI_PROGRESS",
@@ -298,26 +521,34 @@ def boards() -> list[dict[str, Any]]:
             progress=bar["fill"],
             status=st,
             status_tone=tone,
-            status_why=(
-                f"累计完成率 {fai['value']:g}%，{'低于' if gap < 0 else '高于'} {span_txt}时序进度 "
-                f"{elapsed:.0f}% 的 {abs(gap):g} pct"
-                + ("，需关注滞后项目" if gap < 0 else "")
-            ),
+            status_why=_why_with_rule(why, "project", rule, bench_lbl),
             trend=[],
             bar=bar,
+            rule=rule,
+            bench=bench,
+            bench_label=bench_lbl,
+            gap=gap,
         )
     )
 
-    # 4) 社会治理 —— 12345 按期办结率（当期水平，对考核基准线）
+    # 4) 社会治理 —— 12345 按期办结率（当期水平，默认对市级考核线）
     tz = md.query_metric("TZ_12345_CLOSURE", None, 6)
     mom = tz.get("mom")
-    base = 95.0
-    bar = _pct_bar(
-        "当期水平", tz["value"], base, f"考核线 {base:g}%",
-        note=f"按期办结率 {tz['value']:g}%，市级考核基准线 {base:g}%，"
-             f"{'高于' if tz['value'] >= base else '低于'} {abs(tz['value'] - base):g} pct",
+    rule = rules["society"]
+    bench, bench_lbl = _bench_point("society", rule, None, elapsed) or _bench_point(
+        "society", cr.DEFAULT_RULES["society"], None, elapsed
     )
-    st, tone = _status_by_gap(tz["value"] - base)
+    gap = round(tz["value"] - bench, 2)
+    bar = _pct_bar(
+        "当期水平", tz["value"], bench, bench_lbl,
+        note=f"按期办结率 {tz['value']:g}%，{bench_lbl}，"
+             f"{'高于' if gap >= 0 else '低于'} {abs(gap):g} pct",
+    )
+    st, tone = _status_by_gap(gap, rule["watch_gap"], rule["warn_gap"])
+    why = (
+        f"按期办结率 {tz['value']:g}%，{bench_lbl} 为判定基准"
+        + (f"，环比 {'+' if (mom or 0) >= 0 else ''}{mom} pct" if mom is not None else "")
+    )
     out.append(
         _board(
             "society", "社会治理", "TZ_12345_CLOSURE",
@@ -326,26 +557,37 @@ def boards() -> list[dict[str, Any]]:
             progress=bar["fill"],
             status=st,
             status_tone=tone,
-            status_why=(
-                f"按期办结率 {tz['value']:g}%，{base:g}% 为市级考核基准线"
-                + (f"，环比 {'+' if (mom or 0) >= 0 else ''}{mom} pct" if mom is not None else "")
-            ),
+            status_why=_why_with_rule(why, "society", rule, bench_lbl),
             trend=[],
             bar=bar,
+            rule=rule,
+            bench=bench,
+            bench_label=bench_lbl,
+            gap=gap,
         )
     )
 
-    # 5) 民生保障 —— 民生实事完成项数 / 年度总数
+    # 5) 民生保障 —— 民生实事完成项数 / 年度总数（默认对比时序进度）
     lv = md.query_metric("LIVELIHOOD_DONE", None, 6)
     total = lv["target"]
-    done_rate = lv["value"] / total * 100
-    gap = round(done_rate - elapsed, 1)
+    done_rate = lv["value"] / total * 100 if total else 0.0
+    rule = rules["livelihood"]
+    bench, bench_lbl = _bench_point("livelihood", rule, total, elapsed) or _bench_point(
+        "livelihood", cr.DEFAULT_RULES["livelihood"], total, elapsed
+    )
+    gap = round(done_rate - bench, 1)
     bar = _pct_bar(
-        "完成率", done_rate, elapsed, f"时序 {elapsed:.0f}%",
-        note=f"已验收 {lv['value']}/{total} 项（{done_rate:.0f}%），{span_txt}时序进度 {elapsed:.0f}%，"
+        "完成率", done_rate, bench, bench_lbl,
+        note=f"已验收 {lv['value']}/{total} 项（{done_rate:.0f}%），{bench_lbl}，"
              f"{'快' if gap >= 0 else '慢'} {abs(gap):g} pct",
     )
-    st, tone = _status_by_gap(gap)
+    st, tone = _status_by_gap(gap, rule["watch_gap"], rule["warn_gap"])
+    why = (
+        f"年度 {total} 项，已验收 {lv['value']} 项（{done_rate:.0f}%），{span_txt}时序进度 {elapsed:.0f}%"
+        if rule["bench"] == cr.BENCH_PROGRESS
+        else f"年度 {total} 项，已验收 {lv['value']} 项（{done_rate:.0f}%），"
+             f"{'超出' if gap >= 0 else '落后'}{bench_lbl} {abs(gap):g} pct"
+    )
     out.append(
         _board(
             "livelihood", "民生保障", "LIVELIHOOD_DONE",
@@ -354,14 +596,61 @@ def boards() -> list[dict[str, Any]]:
             progress=bar["fill"],
             status=st,
             status_tone=tone,
-            status_why=f"年度 {total} 项，已验收 {lv['value']} 项（{done_rate:.0f}%），{span_txt}时序进度 {elapsed:.0f}%",
+            status_why=_why_with_rule(why, "livelihood", rule, bench_lbl),
             trend=[],
             bar=bar,
+            rule=rule,
+            bench=bench,
+            bench_label=bench_lbl,
+            gap=gap,
         )
     )
 
     # 趋势数据由 _board 内部统一取近 6 期，这里不需要再回填
     return out
+
+
+def crossings(board_list: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """越线的板块清单 —— 页面顶部那一条提示就是它。
+
+    只从 `boards()` 的结果派生，不另算一遍：同一屏上「卡片挂预警」和「提示条
+    没提它」是最容易自相矛盾的地方，两处各算一次迟早对不上。
+
+    预警排在关注前面，同级按越线幅度从大到小 —— 差 12 pct 和差 0.2 pct 都叫
+    「关注」，但先看哪个不用读者自己排。
+    """
+    items: list[dict[str, Any]] = []
+    for b in board_list if board_list is not None else boards():
+        crossed = b.get("crossed")
+        if not crossed:
+            continue
+        amount = abs(float(crossed["gap"]))
+        items.append(
+            {
+                "key": b["key"],
+                "title": b["title"],
+                "status": crossed["level"],
+                "tone": "danger" if crossed["level"] == "预警" else "warn",
+                "gap": crossed["gap"],
+                "bench_label": b["rule"]["bench_label"],
+                "customized": b["rule"]["customized"],
+                "text": (
+                    f"{b['title']}低于{b['rule']['bench_label']} {amount:g} pct，"
+                    f"{'已越预警线' if crossed['level'] == '预警' else '已越关注线'}"
+                ),
+            }
+        )
+    items.sort(key=lambda x: (0 if x["status"] == "预警" else 1, -abs(x["gap"])))
+    return items
+
+
+def compass_view() -> dict[str, Any]:
+    """给设置面板的形状：规则 + 默认值 + 板块清单（带指标名）。"""
+    view = cr.view()
+    for b in view["boards"]:
+        meta = md.METRICS.get(b["code"]) or {}
+        b["metric_name"] = meta.get("name", b["code"])
+    return view
 
 
 # --------------------------------------------------------------------------
@@ -453,6 +742,7 @@ def overview() -> dict[str, Any]:
     latest = md.latest_available()
     kpi_list = kpis()
     board_list = boards()
+    cross = crossings(board_list)
     year, month = int(latest[:4]), int(latest[5:7])
     span = f"{year}年1—{month}月" if month > 1 else f"{year}年1月"
 
@@ -491,6 +781,16 @@ def overview() -> dict[str, Any]:
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "kpis": kpi_list,
         "boards": board_list,
+        # 越线提示：与板块卡同一份判定派生，前端顶部那条提示读这个，
+        # 不在前端另算一遍「谁低于谁」—— 页面上两处结论必须永远一致。
+        "crossings": cross,
+        "cross_count": {
+            "warn": sum(1 for c in cross if c["status"] == "预警"),
+            "watch": sum(1 for c in cross if c["status"] == "关注"),
+        },
+        # 阈值规则与默认值：设置弹窗打开即用，不必再发一次请求；
+        # 也让人一眼看出「这张卡是按哪条线判的」。
+        "compass_rules": compass_view(),
         "focus": focus(),
         "alerts": alerts(3),
         "oversight": oversight_summary(),
@@ -741,6 +1041,17 @@ def workspace(person_id: str = "mayor") -> dict[str, Any]:
     person = people.meta(person_id)
     codes = person["watch"]
     cards = kpis(codes)
+    # 个人警戒线：按人按指标存（core/watch_limits.py），没设线的卡不带 limit 字段，
+    # 前端据此决定要不要挂那个小图标 —— 不能给每张卡都画一条默认线，那是替人做主。
+    # 但**状态徽标每张都有**：没线可判就明说「未设线」，别让卡片看起来不管事。
+    limits = wl.all_of(person["id"])
+    on_board = {c["code"] for c in cards} & {b["code"] for b in cr.BOARDS}
+    board_by_code = {b["code"]: b for b in boards() if b["code"] in on_board} if on_board else {}
+    for c in cards:
+        hit = limits.get(c["code"])
+        if hit:
+            c["limit"] = _limit_block(c["code"], c["value"], c["unit"], float(hit["line"]))
+        c["state"] = _watch_state(c.get("limit"), board_by_code.get(c["code"]))
     latest = md.latest_available()
     year, month = int(latest[:4]), int(latest[5:7])
     feed = _watch_feed(cards, people.seen_of(person_id), person.get("units") or [])

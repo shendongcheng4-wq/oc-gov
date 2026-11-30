@@ -64,6 +64,8 @@ CONFIG_PLUGIN = "config.plugin"            # 插件开关
 NOTIFY_DISPATCH = "notify.dispatch"        # 群发巡检 / 通道测试（真的会往外发消息）
 NOTIFY_CONFIG = "notify.config"            # 外发通道与发送策略（webhook / SMTP / 静默 / 限额）
 KNOWLEDGE_WRITE = "knowledge.write"        # 共享资料库：建库 / 上传 / 删
+COMPASS_CONFIG = "compass.config"          # 城市罗盘的阈值规则（基准线 / 关注线 / 预警线）
+WATCH_DEFAULTS = "workspace.defaults"      # 出厂默认关注（每个身份默认看哪几项指标）
 
 # 身份闸门：只回答「有没有登录」，不回答「能不能动这一条」。
 # 用于那些行级判定必须看请求体（资源单位）的动作 —— 闸门拿不到 units，
@@ -79,6 +81,8 @@ _ACTION_LABEL: dict[str, str] = {
     NOTIFY_DISPATCH: "群发提醒",
     NOTIFY_CONFIG: "改外发通道",
     MEETING_EDIT: "改会议记录",
+    COMPASS_CONFIG: "改罗盘阈值",
+    WATCH_DEFAULTS: "改默认工作台关注",
 }
 
 # 只认角色的动作：市领导独占。
@@ -90,6 +94,12 @@ _LEADER_ONLY: tuple[str, ...] = (
     NOTIFY_DISPATCH,
     NOTIFY_CONFIG,
     MEETING_EDIT,
+    # 罗盘的阈值是全市口径：改一条线，这一屏上「正常/关注/预警」对所有人同时变。
+    # 给局长开这个口子等于让一个局定义全市的达标线。
+    COMPASS_CONFIG,
+    # 出厂默认关注同理：它决定「每个身份打开工作台先看到哪几项」，
+    # 是全市口径的默认编排，不该由一个局替别人定。
+    WATCH_DEFAULTS,
 )
 
 # 动作 → 它对应的督办流转 action（oversight.advance 的 action 名）。

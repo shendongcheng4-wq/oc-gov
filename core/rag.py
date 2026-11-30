@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import bisect
 import hashlib
+import json
 import math
 import re
 import secrets
@@ -154,6 +155,176 @@ def chunk_text(text: str, *, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLA
         if start + size >= len(content):
             break
     return chunks
+
+
+# ── 结构化切块：按条 / 按章 / 整篇 ────────────────────────────────────────
+#
+# 固定 800 字窗口对「一份文件讲一件事」是够的，对法规和制度就不行：命中的是
+# 「某文件第 7 块」，而不是「第X条」。而条例的答复单位本来就是条 —— 引用时说不
+# 出第几条，等于没引用。这里按文本自身的层级切，和 `lawbook` 的分条解析同源，
+# 只是这里还要处理没有条号的制度（章级）和成篇的政策新闻（篇级）。
+
+CHUNK_MODES = ("", "article", "chapter", "whole")
+_CHUNK_MAX = 1200          # 单块上限：超了按段落再拆，避免一条顶别人十条
+_ART_RE = re.compile(r"^第([一二三四五六七八九十百零〇两\d]{1,6})条")
+_TOC_RE = re.compile(r"^目\s*录$")
+_HEAD_RE = re.compile(
+    r"^(第[一二三四五六七八九十]+[章节]"
+    r"|[一二三四五六七八九十]+、)"
+)
+# 注意不把「（一）」「1.」当标题：它们在公文里是**条内的项**，不是层次。
+# 当成标题切，一份 45 条的办法会被切成 38 个碎块，每条只剩半句。
+
+
+def _split_long(text: str, limit: int = _CHUNK_MAX) -> list[str]:
+    """把超长的一节按段落切开。段落比句子好切：公文一句能有一百多字。"""
+    if len(text) <= limit:
+        return [text]
+    paras = [p for p in str(text).split("\n") if p.strip()]
+    out: list[str] = []
+    buf = ""
+    for p in paras:
+        if len(buf) + len(p) + 1 > limit and buf:
+            out.append(buf.strip())
+            buf = p
+        else:
+            buf = f"{buf}\n{p}" if buf else p
+    if buf.strip():
+        out.append(buf.strip())
+    # 单段本身超限（无换行的长文）：退回定长切，总比截断强
+    final: list[str] = []
+    for piece in out:
+        final.extend(chunk_text(piece, size=limit, overlap=0) if len(piece) > limit else [piece])
+    return final
+
+
+def _head_label(line: str, limit: int = 28) -> str:
+    """标题行的短标签：「四十三、严格控制以市政府名义召开的全市性大会…」要的是前半句。
+
+    公文的小标题常常就是整段第一句话，原样塞进 meta 会在界面上和正文重复一遍。
+    """
+    s = str(line or "").strip()
+    for sep in ("。", "；", "，", "：", " "):
+        if sep in s[:limit + 8]:
+            s = s.split(sep)[0]
+            break
+    return s[:limit]
+
+
+def chunk_structured(text: str, mode: str = "article") -> list[dict[str, Any]]:
+    """按文本自身的层级切块，每块带一段 meta（条号 / 章节名）。
+
+    三种粒度对应三类东西，这不是风格选择，是引用单位不同：
+
+    - `article`：法规、办法、细则 —— 答复要落到「第X条」，所以按条切。
+      认不出任何一条时退回 `chapter`，再退不回就按定长切（不静默返回空）。
+    - `chapter`：制度、规范、工作方案 —— 没有条号，只有「一、二、三」式层次，
+      答复落到「第几部分」。
+    - `whole`：政策新闻、解读、通报 —— 本身是一篇完整的话，切开就没了语境，
+      整篇作为一块，保留「这是一篇报道」的完整性。
+    """
+    content = str(text or "").strip()
+    if not content:
+        return []
+    if mode == "whole":
+        return [{"text": content, "meta": {"mode": "whole"}}]
+
+    lines = [ln.strip() for ln in content.replace("\r", "").split("\n") if ln.strip()]
+    if not any(_HEAD_RE.match(ln) or _ART_RE.match(ln) for ln in lines):
+        # 没有任何可认的层级：如实退回定长，并在 meta 里标明，别假装切过
+        return [{"text": c, "meta": {"mode": "fixed"}} for c in chunk_text(content)]
+
+    out: list[dict[str, Any]] = []
+    chapter = ""
+    toc = False                # 正在目录段里：整段跳过，见下
+    toc_chap = ""              # 目录段里最后一个章标题（正文的第一章，见下）
+    pre: list[str] = []        # 章标题：拼到下一块开头，自己不单独成块
+    buf: list[str] = []
+    head_meta: dict[str, Any] = {}
+
+    def flush() -> None:
+        nonlocal buf
+        body = "\n".join(buf).strip()
+        buf = []
+        if not body:
+            return
+        for part in _split_long(body):
+            meta = dict(head_meta)
+            # 章名在**开块时**就定下，不能到 flush 才取：flush 往往是被下一章
+            # 的标题触发的，那时 chapter 已经翻篇，这一块会被记到下一章名下。
+            label = meta.pop("_chapter", None)
+            if label is None:
+                label = chapter
+            if label:
+                meta.setdefault("chapter", label)
+            out.append({"text": part, "meta": meta})
+
+    for ln in lines:
+        # 目录：门户页和红头文件都爱在正文前印一遍「第一章…第七章」，
+        # 逐行看跟真正的章节一模一样。条文模式下整段跳过，从第一条重新开始，
+        # 否则第一块会吸进一串章节目录，章名也会被目录里的「第六章」带偏。
+        if mode == "article" and _TOC_RE.match(ln):
+            flush()
+            pre = []
+            toc = True
+            toc_chap = ""
+            chapter = ""
+            continue
+        if toc:
+            if _ART_RE.match(ln):
+                # 目录到此为止。目录里那串章名不是正文的章：正文会把第一章再
+                # 写一遍，而目录最后一个「第X章」常常是最后一章 —— 拿它当起始
+                # 章，第一条就会被记成「第八章」。所以只认紧跟第一条的那个。
+                toc = False
+                if toc_chap:
+                    chapter = _head_label(toc_chap)
+            else:
+                if _HEAD_RE.match(ln) and "章" in _HEAD_RE.match(ln).group(0):
+                    toc_chap = ln
+                continue
+        m_art = _ART_RE.match(ln)
+        m_head = _HEAD_RE.match(ln)
+        is_chap = bool(m_head and m_head.group(0).startswith("第") and "章" in m_head.group(0))
+        if is_chap:
+            # 章标题不单独成块：「第二章 政务服务」切开就是一粒只有标题的结果，
+            # 占名额不给内容。但它也不能丢 —— 阅读视图要看到章名，全文还原靠块
+            # 首尾相接，丢了标题就成了没章节的文。所以留着、拼进下一块开头。
+            chapter = _head_label(ln)
+            flush()
+            pre = [ln]
+            continue
+        if mode == "article":
+            # 条文模式只认「第X条」：条内的「（一）」「1.」是款的编号，不是新块
+            if m_art:
+                flush()
+                head_meta = {"mode": "article", "no_cn": f"第{m_art.group(1)}条", "_chapter": chapter}
+                buf = pre + [ln]
+                pre = []
+            else:
+                if pre:
+                    buf, pre = pre + buf, []
+                buf.append(ln)
+            continue
+        if m_head:
+            flush()
+            head_meta = {"mode": "chapter", "heading": _head_label(ln), "_chapter": chapter}
+            buf = pre + [ln]
+            pre = []
+            continue
+        if pre:
+            buf, pre = pre + buf, []
+        buf.append(ln)
+    if pre:
+        buf = pre + buf
+    flush()
+    if pre:
+        buf = pre + buf
+    flush()
+
+    if mode == "article" and not any(p["meta"].get("no_cn") for p in out):
+        # 说是法规却一条都没认出：退回章级，至少比整篇一块强
+        return chunk_structured(content, "chapter")
+    return out
 
 
 # ── 控制面（JSON） ────────────────────────────────────────────────────────
@@ -386,6 +557,43 @@ class _Index:
         with self._connect() as conn:
             conn.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
 
+    def has_vectors(self) -> bool:
+        """这个库里有没有一块带向量。
+
+        存在的理由：入库时向量模型不可用（seed 脚本用系统 python 跑、fastembed
+        只装在本机 venv 里就是这个结果），切块照建、向量全空。此时若还只走向量
+        一路，`WHERE embedding IS NOT NULL` 扫回零行 —— 库看着有 30 份文件，
+        搜什么都是空。检索方必须能问出这件事，然后改走关键词。
+        """
+        path = self._path
+        if not path.exists():
+            return False
+        with sqlite3.connect(path) as conn:
+            row = conn.execute(
+                "SELECT 1 FROM chunks WHERE embedding IS NOT NULL LIMIT 1"
+            ).fetchone()
+        return row is not None
+
+    def set_embeddings(self, doc_id: str, vectors: dict[int, list[float]]) -> int:
+        """按 ordinal 回填向量，只动传进来的那些块。返回更新条数。
+
+        只 UPDATE 不重建：切块文本没变，重建要重新解析原文，而原文未必还在
+        （扫描件、已删的临时文件）。回填是对「索引已经在、向量缺席」这个状态
+        唯一安全的修法。
+        """
+        if not vectors:
+            return 0
+        with self._connect() as conn:
+            n = 0
+            for ordinal, vec in vectors.items():
+                blob = struct.pack(f"<{len(vec)}f", *[float(x) for x in vec])
+                cur = conn.execute(
+                    "UPDATE chunks SET embedding = ? WHERE doc_id = ? AND ordinal = ?",
+                    (blob, doc_id, int(ordinal)),
+                )
+                n += max(0, int(cur.rowcount or 0))
+        return n
+
     def search(self, query_vec: list[float], k: int) -> list[dict[str, Any]]:
         """按余弦相似度返回 top-k 块（只对有向量的块算）。"""
         if k <= 0:
@@ -396,18 +604,38 @@ class _Index:
             return []
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT doc_id, ordinal, text, embedding FROM chunks WHERE embedding IS NOT NULL"
+                "SELECT doc_id, ordinal, text, embedding, meta_json FROM chunks "
+                "WHERE embedding IS NOT NULL"
             ).fetchall()
         hits: list[dict[str, Any]] = []
-        for doc_id, ordinal, text, blob in rows:
+        for doc_id, ordinal, text, blob, meta_json in rows:
             vec = struct.unpack(f"<{len(blob) // 4}f", blob)
             if len(vec) != len(query):
                 continue
             norm = math.sqrt(sum(x * x for x in vec))
             score = 0.0 if norm == 0 else sum(a * b for a, b in zip(query, vec)) / (qnorm * norm)
-            hits.append({"doc_id": doc_id, "ordinal": ordinal, "text": text, "score": score})
+            hits.append(
+                {
+                    "doc_id": doc_id,
+                    "ordinal": ordinal,
+                    "text": text,
+                    "score": score,
+                    "meta": _load_meta(meta_json),
+                }
+            )
         hits.sort(key=lambda h: h["score"], reverse=True)
         return hits[:k]
+
+
+def _load_meta(raw: Any) -> dict[str, Any]:
+    """meta_json 的容错解析。老库里这一列全是 '{}'，坏值当没有。"""
+    if not raw:
+        return {}
+    try:
+        got = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
 
 
 def _all_chunks(kb_id: str) -> list[dict[str, Any]]:
@@ -416,8 +644,74 @@ def _all_chunks(kb_id: str) -> list[dict[str, Any]]:
     if not path.exists():
         return []
     with sqlite3.connect(path) as conn:
-        rows = conn.execute("SELECT doc_id, ordinal, text FROM chunks").fetchall()
-    return [{"doc_id": d, "ordinal": o, "text": t} for d, o, t in rows]
+        rows = conn.execute("SELECT doc_id, ordinal, text, meta_json FROM chunks").fetchall()
+    return [{"doc_id": d, "ordinal": o, "text": t, "meta": _load_meta(m)} for d, o, t, m in rows]
+
+
+# ── 向量回填：把「有切块、没向量」的库修回可检索 ──────────────────────────
+#
+# 这个状态真实存在过：`seed_docs.py` / `seed_govinfo.py` 用系统 python 跑，
+# 而 fastembed 只装在本机 venv 里 —— `_embed()` 返回 None，几十份文件全部落成
+# `embedded: false`。之后服务进程里有模型，检索却只走向量一路，扫回零行。
+# 表现不是报错，是「知识库有 30 份文件，搜正文一个字都不出来」。
+#
+# 回填而不是重建索引：切块文本没变，重建要重新解析原文，而原文可能是扫描件、
+# 也可能已经被删。只 UPDATE 那一列 BLOB，是最小且可重复的修法。
+
+
+def reembed(kb_id: str = "", *, force: bool = False) -> dict[str, Any]:
+    """给已有切块补算向量。
+
+    - `kb_id` 留空 = 全部库；指定则只修那一库。
+    - `force=True` 连已向量化的块也重算（换了模型、要统一维度时用）。
+
+    返回逐库统计，CLI 与接口都拿它说话。模型不可用时**抛错**而不是静默返回
+    零：调用方要么在装配环境，要么得知道这次没修成。
+    """
+    probe = _embed(["探测"])
+    if probe is None:
+        raise RuntimeError(
+            "向量模型不可用（fastembed 未安装，或本地缓存里没有 bge-small-zh-v1.5）。"
+            "改用装了 fastembed 的解释器重跑，或接受关键词检索。"
+        )
+    bases = [b for b in _state()["bases"] if not kb_id or b["id"] == kb_id]
+    if kb_id and not bases:
+        raise LookupError("分类库不存在")
+    out: dict[str, Any] = {"docs": 0, "chunks": 0, "skipped": 0, "bases": []}
+    for base in bases:
+        idx = _Index(base["id"])
+        per: dict[str, Any] = {"id": base["id"], "name": base["name"],
+                               "docs": 0, "chunks": 0, "skipped": 0}
+        changed = False
+        for doc in base.get("documents") or []:
+            if doc.get("embedded") and not force:
+                per["skipped"] += 1
+                out["skipped"] += 1
+                continue
+            chunks = document_chunks(base["id"], doc["id"])
+            if not chunks:
+                per["skipped"] += 1
+                out["skipped"] += 1
+                continue
+            vecs = _embed([c["text"] for c in chunks])
+            if vecs is None:
+                raise RuntimeError("向量化中途失败（模型被回收？），重跑一次即可")
+            n = idx.set_embeddings(doc["id"], {c["ordinal"]: v for c, v in zip(chunks, vecs)})
+            if n <= 0:
+                per["skipped"] += 1
+                out["skipped"] += 1
+                continue
+            doc["embedded"] = True
+            per["docs"] += 1
+            per["chunks"] += n
+            out["docs"] += 1
+            out["chunks"] += n
+            changed = True
+        if changed:
+            _bump(base)
+        out["bases"].append(per)
+    return out
+
 
 
 # ── 库与文档管理 ──────────────────────────────────────────────────────────
@@ -508,6 +802,51 @@ def get_base(kb_id: str) -> dict[str, Any] | None:
         if b["id"] == kb_id:
             return b
     return None
+
+
+def update_base(
+    kb_id: str,
+    *,
+    name: str | None = None,
+    description: str | None = None,
+    kind: str | None = None,
+    label: str | None = None,
+) -> dict[str, Any]:
+    """改分类库的名称、说明或归类。
+
+    `kind`/`label` 只决定清单页分到哪个 chip，不影响检索（检索始终按库走）。
+    传 `None` 是「这一项不动」，传空串是「摘掉」—— 两者必须分开，否则
+    调用方没法同时表达「别改我名字」和「把这个库的归类清掉」。
+
+    `kind="doc"` 视同清空：`doc` 是清单页的兜底类，挂在库上反而会跟兜底
+    重名，chip 里出现两个「上传文档」。
+    """
+    base = get_base(kb_id)
+    if base is None:
+        raise ValueError("分类库不存在")
+    upd = dict(base)
+    if name is not None:
+        clean = str(name).strip()
+        if not clean:
+            raise ValueError("分类库名称不能为空")
+        if any(b["name"] == clean and b["id"] != kb_id for b in _state()["bases"]):
+            raise ValueError(f"已存在同名分类库「{clean}」")
+        upd["name"] = clean
+    if description is not None:
+        upd["description"] = str(description).strip()
+    if kind is not None:
+        k = str(kind).strip()
+        if k and k != "doc":
+            upd["kind"] = k
+            upd["label"] = str(label if label is not None else "").strip() or k
+        else:
+            upd.pop("kind", None)
+            upd.pop("label", None)
+    elif label is not None:
+        if "kind" not in upd:
+            raise ValueError("这个库还没有归类，先设 kind 再设 label")
+        upd["label"] = str(label).strip() or upd["kind"]
+    return _bump(upd)
 
 
 def delete_base(kb_id: str) -> bool:
@@ -645,11 +984,21 @@ def upload_document(
     effective_from: str = "",
     effective_to: str = "",
     superseded_by: str = "",
+    chunk_mode: str = "",
+    role: str = "",
+    source_url: str = "",
 ) -> dict[str, Any]:
     """上传并入库。可在上传时就带上时效信息，也可以之后用 `set_validity` 补。
 
     上传时能带上是因为窗口期就这么长：文件刚落盘、人还记得这份文件什么时候
     废止，顺手填两栏的成本最低；等到发问时才发现引用的是废纸，再回头补已经晚了。
+
+    `chunk_mode` 决定切块粒度（见 `chunk_structured`）：法规按条、制度按章、
+    政策新闻整篇。空字符串是原来的固定窗口 —— 上传面板里人传的杂文件没有
+    「条」可依，动它只会让召回变差。
+
+    `role` 标这份文件在答复里能当什么用：`norm` 制度依据（可引为规定）、
+    `news` 政策动态（只作背景，不作依据）。不标就按普通文件处理。
     """
     base = get_base(kb_id)
     if base is None:
@@ -677,6 +1026,14 @@ def upload_document(
         raise ValueError(f"{name}：{err}")
 
     chunks = chunk_text(text)
+    metas: list[dict[str, Any]] = [{} for _ in chunks]
+    mode = str(chunk_mode or "")
+    if mode:
+        if mode not in CHUNK_MODES:
+            raise ValueError(f"不认识的切块粒度：{mode}")
+        parts = chunk_structured(text, mode)
+        chunks = [p["text"] for p in parts]
+        metas = [p["meta"] for p in parts]
     # 扫描件没有文字层，索引为空 —— 但它有页面图，能翻能看，只是搜不到。
     # 一律拒收会连带砍掉"能看"这件事，而红头文件扫描件恰恰是最常见的来文。
     scanned = bool(pages.get("scanned"))
@@ -696,7 +1053,7 @@ def upload_document(
 
     # 建索引
     idx = _Index(kb_id)
-    idx.replace_doc_chunks(doc_id, chunks, vecs)
+    idx.replace_doc_chunks(doc_id, chunks, vecs, metadata=metas if mode else None)
 
     doc = {
         "id": doc_id,
@@ -708,6 +1065,14 @@ def upload_document(
         "embedded": vecs is not None,
         "created_at": int(time.time()),
     }
+    if mode:
+        doc["chunk_mode"] = mode
+    if role:
+        doc["role"] = role
+    if str(source_url or "").strip():
+        # 采集来的文件（政策原文、解读、新闻）要给得回原处：本地这份是拷贝，
+        # 出处的时效与更正以原页面为准
+        doc["source_url"] = str(source_url).strip()[:400]
     # 时效四栏：填了才存。空字段不进库，`validity()` 见到就报「未标时效」——
     # 这和「标了但过期」是两件事，界面上不能混。
     for key, val in (("doc_no", str(doc_no or "").strip()[:80]),
@@ -1035,6 +1400,14 @@ def doc_view(
             "effective_from": str(doc.get("effective_from") or ""),
             "effective_to": str(doc.get("effective_to") or ""),
             "superseded_by": str(doc.get("superseded_by") or ""),
+            # 用途：`norm` 可作依据、`news` 只作背景（见 upload_document 的 role）。
+            # 阅读视图头部要把它说出来 —— 一份政策解读和一份政府工作规则长得一样，
+            # 但引用起来一个是「根据」、一个只能是「据报道」，打开时就该看出来。
+            "role": str(doc.get("role") or ""),
+            # 采集来源：政策解读与原文配对（见 app/main._kb_pair_index）靠它。
+            # 详情里也带上，阅读视图那侧才行得通「看原文」——清单接口有 pair
+            # 但阅读视图是另一个请求，不带就只剩一行备注文字。
+            "source_url": str(doc.get("source_url") or ""),
             "validity": validity(doc),
         },
         # PDF 才有：总页数 / 已索引页数 / 是不是扫描件。前端据此决定显示页面图
@@ -1138,6 +1511,13 @@ def page_image(kb_id: str, doc_id: str, page_no: int, *, width: int = 900) -> by
 # 和 knowledge.py 里「编号命中不看阈值」同一条道理：确定的证据比阈值可靠。
 MIN_VECTOR_SIM = 0.55
 
+# 字面检索（bigram 覆盖率）的下限。原来只要求「有交集」，于是「猫粮品牌对比
+# 评测」只撞上「品牌」二字，覆盖率 1/6=0.167 也算命中，把两部营商环境条例和
+# 三篇规划解读全召回来 —— 库里明明没有这个话题，界面却说「找到 5 条」。没有
+# 向量时这是唯一一路，阈值就得自己兜住：一个二字组对上不算相关，两个以上
+# （2/6≈0.33）才可能是「换了个说法在问同一件事」。
+_MIN_BIGRAM_COVER = 0.3
+
 # 字面命中也要有下界：查询太短会把整个库翻出来（搜「水」应该走语义，不该把写了
 # 「水」字的每块都列出来），所以 2 个字以上才启用。
 # 候选池放宽到 60：字面命中的块排名可能很靠后（那条 0.296 的排第 5），只取 top-k
@@ -1215,9 +1595,15 @@ def search(
         if base is None:
             continue
         doc_by_id = {d["id"]: d for d in base["documents"]}
-        if query_vec is not None:
+        idx = _Index(kb_id)
+        # 按**库**判断走哪条路，不能按「模型在不在」判断。模型在、库里没向量
+        # （seed 时模型不可用留下的库）是最坏的一种组合：走向量扫回零行，而
+        # 关键词路又因为 query_vec 非空被跳过 —— 静默返回空结果，看起来像
+        # 「库里真没有」。这种库改走 bigram，宁可召不准也不能召不到。
+        use_vec = query_vec is not None and idx.has_vectors()
+        if use_vec:
             # 候选池放宽：字面命中可能排名很靠后，先取 top-k 会把它们截掉
-            hits = _Index(kb_id).search(query_vec[0], k=max(k, _LITERAL_POOL))
+            hits = idx.search(query_vec[0], k=max(k, _LITERAL_POOL))
             # 向量路设下限，挡掉语义不沾边的背景相似度；字面命中的例外见
             # `_literal_hit` —— 那一路不看分。
             hits = [h for h in hits if h["score"] >= MIN_VECTOR_SIM or _literal_hit(q, h["text"])]
@@ -1243,7 +1629,11 @@ def search(
                     "score": score,
                     "raw_score": h["score"],
                     "validity": v,
-                    "method": "vector" if query_vec is not None else "bigram",
+                    "method": "vector" if use_vec else "bigram",
+                    # 切块时留下的位置信息：法规是「第X条」，制度是「第几部分」。
+                    # 空字典表示这份文件是定长窗口切的，说不出位置 —— 不编。
+                    "meta": h.get("meta") or {},
+                    "role": doc.get("role") or "",
                 }
             )
 
@@ -1264,12 +1654,17 @@ def _bigram_search(kb_id: str, query: str, k: int) -> list[dict[str, Any]]:
         if not inter:
             continue
         score = len(inter) / len(q)
-        if score > 0:
+        # 只覆盖到问句的一小截（「猫粮品牌对比评测」只撞上「品牌」两字），
+        # 那不是相关，是两个字正好在同一份文件里。丢掉这一档，问什么都会
+        # 回车一堆「两个字沾边」的法规和法律解释 —— 用户看到的是「搜什么都
+        # 有结果」，实际上一条都不对。
+        if score >= _MIN_BIGRAM_COVER:
             scored.append(
                 {
                     "doc_id": c["doc_id"],
                     "ordinal": c["ordinal"],
                     "text": c["text"],
+                    "meta": c.get("meta") or {},
                     "score": score,
                 }
             )

@@ -58,6 +58,37 @@ def _to_float(text: str) -> float:
     return float(re.sub(r"[,，%％\s]", "", text))
 
 
+# 法规里的中文数字。必须带着量词才算数：光认「一」「二」会把「第一项」「一站式」
+# 全折算成数值，白名单越放越松，闸门就形同虚设。前面是「第」的一律不认（序数）。
+_CN_DIGIT = {
+    "零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3,
+    "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
+}
+_CN_UNIT = {"十": 10, "百": 100, "千": 1000}
+_CN_WITH_UNIT = re.compile(
+    r"(?<!第)([零〇一二两三四五六七八九十百千]+)"
+    r"(?=\s*(?:个?工作日|日|天|个月|年|小时|分钟|个|项|件|人|户|家|元|万元|亿元))"
+)
+
+
+def _cn_value(text: str) -> int | None:
+    """「二十」→20、「十五」→15、「一百零五」→105。认不出返回 None。"""
+    total = 0
+    num = 0
+    seen = False
+    for ch in text:
+        if ch in _CN_DIGIT:
+            num = _CN_DIGIT[ch]
+            seen = True
+        elif ch in _CN_UNIT:
+            total += (num or 1) * _CN_UNIT[ch]
+            num = 0
+            seen = True
+        else:
+            return None
+    return total + num if seen else None
+
+
 _OPS = {"－": "-", "−": "-", "–": "-", "＋": "+"}
 
 
@@ -78,19 +109,31 @@ def _close(x: float, y: float) -> bool:
     return abs(x - y) <= max(0.05, abs(y) * 0.002)
 
 
-def numbers_in(text: str) -> set[float]:
+def numbers_in(text: str, with_chinese: bool = False) -> set[float]:
     """一段文字里出现过的数值，用于「这段记录里的数可以引用」。
 
     只给系统自己存的记录用（民情焦点的件数人数、督办台账的件数天数）。参谋的
     底稿里有这段记录、却不放行它的数，就会出现「说了 128 件被判编造」—— 而
     那 128 正是系统写在焦点台账里的。
+
+    `with_chinese` 给法规原文用。法令写法是「自受理之日起二十日内作出决定」，
+    只认阿拉伯数字就等于把这条原文里的数全部判成无出处：模型照着条文写「20 日
+    内」，闸门回一句「删掉了 2 处查不到出处的表述」，删掉的其实是有出处的话。
+    默认关着 —— 会议纪要、台账里的中文数字多是「一件」「第一项」这类序数，
+    不折算成数值反而更干净。
     """
     out: set[float] = set()
-    for match in _NUM.finditer(str(text or "")):
+    raw = str(text or "")
+    for match in _NUM.finditer(raw):
         try:
             out.add(_to_float(match.group(0)))
         except ValueError:  # pragma: no cover - 正则已保证是数字
             continue
+    if with_chinese:
+        for match in _CN_WITH_UNIT.finditer(raw):
+            value = _cn_value(match.group(1))
+            if value is not None:
+                out.add(float(value))
     return out
 
 

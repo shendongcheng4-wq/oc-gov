@@ -803,6 +803,11 @@ def to_meta(items: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
         # 塞一个 `validity: null` 只是让每条历史消息都多一个空字段。
         if h.get("validity"):
             item["validity"] = h["validity"]
+        # 政策解读配到的原文（app/main 的 _kb_pair_index 算出来的）。留给前端
+        # 在备注旁边放一个可点的「看原文」——塞进 source.note 只是文字，点了
+        # 没反应，读的人还得自己去检索框里再搜一遍。
+        if h.get("pair"):
+            item["pair"] = h["pair"]
         out.append(item)
     return out
 

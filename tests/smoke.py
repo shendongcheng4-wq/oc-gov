@@ -204,6 +204,173 @@ def test_data_layer() -> None:
         "",
     )
 
+    # ── 罗盘阈值：可以自己定，越线就提示 ──
+    # 这一段改的是 core/compass_rules.py 落盘的规则，跑完必须恢复默认，
+    # 否则后面所有断言都会在「别人改过的线」上跑。
+    import compass_rules as compass
+
+    base_rules = compass.load()
+    check("五张卡都有阈值规则", set(base_rules) == {b["key"] for b in boards}, str(sorted(base_rules)))
+    check("默认规则未被标为自定", compass.view()["customized"] is False, "")
+
+    # 默认阈值下的判定要和改动前完全一致：8.6% 对 6.5% 正常；招商落后 5.6 pct 预警
+    check("默认判定：经济正常", by_key["economy"]["status"] == "正常", by_key["economy"]["status"])
+    check("默认判定：招商预警", by_key["invest"]["status"] == "预警", by_key["invest"]["status"])
+
+    # 同一条落后幅度，把预警线从 3 pct 放宽到 8 pct，应当降为「关注」——
+    # 这条是「阈值真的参与判定」的最小证明：数值一个都没动，结论变了。
+    before = by_key["invest"]["status"]
+    got = compass.set_rules({"invest": {"warn_gap": 8.0, "watch_gap": 0.0}}, "test")
+    check("阈值写入成功", bool(got.get("ok")), str(got)[:80])
+    after = {b["key"]: b for b in wb.boards()}["invest"]["status"]
+    check("放宽预警线后不再预警", before == "预警" and after == "关注", f"{before} → {after}")
+
+    # 越线提示必须和卡片状态同源：同一屏两处说两套话是最难查的那种错
+    ov2 = wb.overview()
+    for c in ov2["crossings"]:
+        card = next(x for x in ov2["boards"] if x["key"] == c["key"])
+        check(f"越线提示与 {c['key']} 卡片同状态", card["status"] == c["status"], f'{card["status"]} vs {c["status"]}')
+        check(f"越线提示带落后幅度 {c['key']}", abs(c["gap"]) > 0 and c["text"], c["text"])
+    check("正常卡不进越线清单", all(c["key"] != "economy" for c in ov2["crossings"]), "")
+    check("越线提示与计数一致", ov2["cross_count"]["warn"] + ov2["cross_count"]["watch"] == len(ov2["crossings"]), "")
+
+    # 校验：关注线必须窄于预警线；增速轴没有「时序进度」这种基准
+    bad = compass.set_rules({"invest": {"watch_gap": 5, "warn_gap": 2}}, "test")
+    check("关注线≥预警线被拒", not bad.get("ok") and "关注线" in bad.get("error", ""), str(bad)[:80])
+    bad2 = compass.set_rules({"economy": {"bench": "progress"}}, "test")
+    check("增速轴不接受时序基准", not bad2.get("ok"), str(bad2)[:80])
+    check("被拒时不留半份规则", compass.get("invest")["warn_gap"] == 8.0, str(compass.get("invest")))
+
+    # 自定义基准：给招商画一条 80% 的线，77.7% 落在关注带（落后 2.3 pct）
+    compass.set_rules(
+        {"invest": {"bench": "fixed", "bench_value": 80, "watch_gap": 0, "warn_gap": 3}}, "test"
+    )
+    inv2 = {b["key"]: b for b in wb.boards()}["invest"]
+    check(
+        "自定义基准参与判定",
+        inv2["rule"]["bench"] == "fixed" and inv2["rule"]["customized"] and inv2["status"] == "关注",
+        f'{inv2["rule"]} / {inv2["status"]}',
+    )
+    check("自定基准写进判据", "自定阈值" in inv2["status_why"], inv2["status_why"])
+
+    # 恢复默认：写空规则表（不是把默认值抄进去），默认值改了才能对所有人立即生效
+    compass.reset("test")
+    check(
+        "恢复默认后判定回到默认",
+        {b["key"]: b["status"] for b in wb.boards()} == {b["key"]: b["status"] for b in boards},
+        "",
+    )
+    check("恢复默认写的是空规则表", compass._stored().get("rules") == {}, str(compass._stored().get("rules"))[:60])
+
+    # ── 关注指标的警戒线：按人按指标，和罗盘阈值是两套 ──
+    # 罗盘那套是全市统一判定（五张卡共用），这套是「我自己的提醒」。
+    # 所以这里验的是：设了线才判定、按指标自身单位算、方向跟着指标走、能清掉。
+    import watch_limits as wl
+
+    wl.clear("bureau")
+    check("默认没有警戒线", wl.all_of("bureau") == {}, str(wl.all_of("bureau")))
+
+    got = wl.set_line("bureau", "AQI_GOOD_DAYS", 95)
+    check("设警戒线成功", got.get("ok") is True and got.get("line") == 95.0, str(got)[:70])
+    card_aqi = next(c for c in wb.workspace("bureau")["watch"] if c["code"] == "AQI_GOOD_DAYS")
+    check("越线的卡带 limit 且已越线", bool(card_aqi.get("limit")) and card_aqi["limit"]["crossed"] is True,
+          str(card_aqi.get("limit")))
+    check("越线文案说清方向与单位", "低于警戒线" in card_aqi["limit"]["text"] and "pct" in card_aqi["limit"]["text"],
+          card_aqi["limit"]["text"])
+    check("越线卡挂越警戒徽标", (card_aqi.get("state") or {}).get("label") == "越警戒",
+          str(card_aqi.get("state")))
+
+    # 线画到当前值以下就不该再报 —— 判定用的是实际值，不是「设过线」这件事
+    wl.set_line("bureau", "AQI_GOOD_DAYS", round(card_aqi["value"] - 5, 1))
+    card_aqi2 = next(c for c in wb.workspace("bureau")["watch"] if c["code"] == "AQI_GOOD_DAYS")
+    check("线在下方时不标越线", card_aqi2["limit"]["crossed"] is False
+          and (card_aqi2.get("state") or {}).get("label") == "正常",
+          card_aqi2["limit"]["text"])
+
+    # 方向：失业率越大越差，越线是「高于」而不是「低于」
+    neg = wb._limit_block("UR_RATE", 5.2, "%", 5.0)
+    check("负向指标越高越差", neg["crossed"] is True and "高于警戒线" in neg["text"], neg["text"])
+    check("负向指标没越线时说低于", "低于警戒线" in wb._limit_block("UR_RATE", 4.7, "%", 5.0)["text"], "")
+
+    # 绝对额指标按自己的单位算差额（不是 pct）
+    yuan = wb._limit_block("BUDGET_REV", 94.9, "亿元", 100)
+    check("亿元指标差额按亿元算", "亿元" in yuan["text"] and "pct" not in yuan["text"], yuan["text"])
+
+    # 校验：未注册指标 / 非数字都要被拦
+    check("未注册指标被拒", not wl.set_line("bureau", "NOPE", 1).get("ok"), "")
+    check("非数字被拒", not wl.set_line("bureau", "AQI_GOOD_DAYS", "abc").get("ok"), "")
+    check("布尔值不算数字", not wl.set_line("bureau", "AQI_GOOD_DAYS", True).get("ok"), "")
+
+    # 清除：这个人这条线没了，卡上也不该再挂 limit 字段
+    wl.clear("bureau", "AQI_GOOD_DAYS")
+    card_aqi3 = next(c for c in wb.workspace("bureau")["watch"] if c["code"] == "AQI_GOOD_DAYS")
+    check("清除后卡上不再有 limit", "limit" not in card_aqi3, str(card_aqi3.get("limit")))
+    check("清除后存储为空", wl.all_of("bureau") == {}, str(wl.all_of("bureau")))
+
+    # 警戒线是个人设置：别人设的线不该影响我的卡
+    wl.set_line("vmayor", "AQI_GOOD_DAYS", 99)
+    check("警戒线按人隔离", "limit" not in next(
+        c for c in wb.workspace("bureau")["watch"] if c["code"] == "AQI_GOOD_DAYS"), "")
+    wl.clear("vmayor")
+
+    # ── 卡上的状态徽标：没有线也要有话说 ──
+    # 之前只有「越线」才挂一枚红标签，没越线（或没设线）的卡一片空白，
+    # 读者得自己对着一颗同比药丸猜这算好还是不好 —— 罗盘卡早就把结论写在角上了。
+    # _watch_state 的三档来源：个人线 > 全市罗盘口径 > 未设线，逐档验。
+    def state_of(pid: str, code: str) -> dict:
+        return next(c for c in wb.workspace(pid)["watch"] if c["code"] == code).get("state") or {}
+
+    bcards = {c["code"]: c for c in wb.workspace("bureau")["watch"]}
+    check("每张关注卡都有状态徽标",
+          all(c.get("state", {}).get("label") for c in bcards.values()), str(list(bcards)))
+    check("徽标色调只用这四种",
+          {c["state"]["tone"] for c in bcards.values()} <= {"ok", "warn", "danger", "muted"},
+          str({c["state"]["tone"] for c in bcards.values()}))
+
+    # 1) 既没年度目标也没设线 → 明说「未设线」，不能留白
+    st_aqi = state_of("bureau", "AQI_GOOD_DAYS")
+    check("无基准无线的卡说未设线", st_aqi["label"] == "未设线" and st_aqi["tone"] == "muted", str(st_aqi))
+    check("未设线时教人怎么设", "滑杆" in st_aqi["why"], st_aqi["why"])
+
+    # 2) 没设线但在罗盘板块里 → 结论必须和罗盘卡一模一样（同一期同一个数）
+    boards_now = {b["code"]: b for b in wb.boards()}
+    for code in ("TZ_12345_CLOSURE", "GY_VA_GROWTH"):
+        st_b = state_of("bureau", code)
+        check(f"{code} 徽标沿用罗盘判定",
+              st_b["label"] == boards_now[code]["status"] and st_b["label"] != "未设线",
+              f'{st_b["label"]} vs {boards_now[code]["status"]}')
+        check(f"{code} 徽标标明口径来源", st_b["source"] == "compass", st_b["source"])
+    check("预警徽标落红色",
+          (lambda s: s["tone"] == "danger")(state_of("vmayor", "INVEST_SIGNED"))
+          or state_of("vmayor", "INVEST_SIGNED")["label"] != "预警",
+          str(state_of("vmayor", "INVEST_SIGNED")))
+    check("关注徽标落琥珀",
+          (lambda s: s["tone"] == "warn")(state_of("vmayor", "FAI_PROGRESS"))
+          or state_of("vmayor", "FAI_PROGRESS")["label"] != "关注",
+          str(state_of("vmayor", "FAI_PROGRESS")))
+
+    # 3) 本人画了线 → 本人的线优先。线画在 9.5（现值 8.6）就是越线，
+    #    哪怕全市口径判它正常；两套结论不一致时，把全市那句写进 tooltip 而不是改颜色。
+    gy_val = next(c["value"] for c in bcards.values() if c["code"] == "GY_VA_GROWTH")
+    wl.set_line("bureau", "GY_VA_GROWTH", round(gy_val + 1, 1))
+    st_gy = state_of("bureau", "GY_VA_GROWTH")
+    check("本人离线优先于全市口径", st_gy["label"] == "越警戒" and st_gy["tone"] == "danger", str(st_gy))
+    check("个人线的徽标写清那条线", "警戒线" in st_gy["why"], st_gy["why"])
+    check("与全市口径不一致时如实并列", "全市口径" in st_gy["why"], st_gy["why"])
+
+    # 线往下挪 → 恢复正常。正常也要说「拿什么判的」，否则等于让人信黑箱
+    wl.set_line("bureau", "GY_VA_GROWTH", round(gy_val - 2, 1))
+    st_gy2 = state_of("bureau", "GY_VA_GROWTH")
+    check("没越线挂正常", st_gy2["label"] == "正常" and st_gy2["tone"] == "ok", str(st_gy2))
+    check("正常也交代判定依据", "警戒线" in st_gy2["why"], st_gy2["why"])
+
+    # 清掉个人的线 → 退回全市口径，而不是变回空白
+    wl.clear("bureau", "GY_VA_GROWTH")
+    st_gy3 = state_of("bureau", "GY_VA_GROWTH")
+    check("清线后回到全市口径", st_gy3["source"] == "compass" and st_gy3["label"] == boards_now["GY_VA_GROWTH"]["status"],
+          str(st_gy3))
+
+
     # 页头 chip 的 tooltip 要把例外讲清：不然一句日期就把整页数据都框进去了
     hint = overview.get("period_hint") or ""
     check("页头说明点明累计口径", "累计口径" in hint, hint[:40])
@@ -1098,6 +1265,14 @@ def test_experts() -> None:
     check("清单里的数放行", numgate.audit("累计 1024.8 亿元", payload)["ok"] is True, "")
     check("清单外的数判违规", numgate.audit("增速上升 2 个百分点", payload)["ok"] is False, "")
     check("纯定性文字放行", numgate.audit("增速偏高，投资偏弱", payload)["ok"] is True, "")
+    # 法规原文写「二十日内」，模型照着说「20 日内」不该被判编造。默认关着：
+    # 台账、纪要里的中文数字多是「第一项」这类序数，折算成数值只会把白名单放松。
+    check("中文数字默认不折算（序数不进白名单）",
+          numgate.numbers_in("第一项、一站式、共十五") == set(), "")
+    check("法规原文的中文数字按量词折算",
+          numgate.numbers_in("自受理之日起二十日内作出决定", with_chinese=True) == {20.0}, "")
+    check("中文数字折算认得出四十五与十五",
+          numgate.numbers_in("四十五日内不能办结的，可以延长十五日", with_chinese=True) == {45.0, 15.0}, "")
     check(
         "算式成立则放行推算值",
         numgate.audit("1024.8 - 882.6 = 142.2 亿元", payload)["ok"] is True,
@@ -3078,12 +3253,12 @@ def test_saved() -> None:
     html = (ROOT / "app" / "web" / "index.html").read_text(encoding="utf-8")
     check("答案上有收藏星号", 'class="star-btn' in html and "data-star=" in html, "")
     check("星号用落库 id 定位", "messageId: f.message_id" in html and "data-mid=" in html, "")
-    # 收藏并进「我的关注」网格：以前是卡片下面一个虚线小块（savedBox），看着像另一个
-    # 板块，人不会认为那是自己关注的东西。现在和指标卡同在 #watchGrid 里，
+    # 收藏并进「我的关注」这一块：以前是卡片下面一个虚线小块（savedBox），看着像另一个
+    # 板块，人不会认为那是自己关注的东西。现在是「关注问题」里一张双列宽卡，
     # 卡片自己带 data-svthread（点开回原答案）。
     check(
-        "收藏卡并进我的关注网格",
-        'class="kpi sv"' in html and "data-svthread=" in html and 'id="savedBox"' not in html,
+        "收藏卡并进关注问题宽卡",
+        'class="qa-card"' in html and "data-svthread=" in html and 'id="savedBox"' not in html,
         "",
     )
     check("收藏卡上有取消收藏", 'class="rm" data-unsave=' in html, "")
@@ -5052,11 +5227,84 @@ def test_rag() -> None:
     check("空问句返回空", rag.search([base["id"]], "   ") == [], "")
     check("不存在的库返回空", rag.search(["kb_nonexistent"], "老旧小区") == [], "")
 
+    # 字面检索不能「碰上一个二字组就算命中」。起因：库里没有猫粮、更没有品牌
+    # 对比，可「猫粮品牌对比评测」召回了 5 条 —— 只因为「品牌」两字在两部
+    # 营商环境条例里都有，覆盖率 1/6 也过。用户看到的是「搜什么都有结果」。
+    thin = rag._bigram_search(base["id"], "猫粮品牌对比评测", k=6)  # noqa: SLF001
+    check("字面检索挡住「只撞上一个二字组」", thin == [], str(len(thin)))
+    real = rag._bigram_search(base["id"], "老旧小区改造", k=6)  # noqa: SLF001
+    check("字面检索仍认得真命中", bool(real) and real[0]["score"] >= rag._MIN_BIGRAM_COVER,
+          str(real[0]["score"] if real else ""))
+
+    # 「有切块、没向量」的库不能静默返回空。这个状态真的发生过：seed 脚本用系统
+    # python 跑，fastembed 只在 venv 里 → 全部 embedded:false，检索扫回零行，
+    # 页面看着有 30 份文件，搜正文一个字都不出来，而且不报错。
+    import sqlite3
+
+    idx = rag._Index(base["id"])
+    check("新库有向量标记", idx.has_vectors() == vec_avail, str(vec_avail))
+    if vec_avail:
+        idx_path = idx._path  # noqa: SLF001
+        # 完全复刻 seed 跑出来的那个状态：切块在、向量列全 NULL、控制面没 embedded
+        with sqlite3.connect(idx_path) as conn:
+            conn.execute("UPDATE chunks SET embedding = NULL")  # noqa: SLF001
+        fresh = rag.get_base(base["id"])
+        for d in fresh["documents"]:
+            d.pop("embedded", None)
+        rag._bump(fresh)  # noqa: SLF001
+        check("整库无向量时 has_vectors 为假", idx.has_vectors() is False, "")
+        downgraded = rag.search([base["id"]], "老旧小区改造")
+        check("无向量的库自动降级到关键词，不返回空", len(downgraded) > 0, str(len(downgraded)))
+        check("降级后的命中标成 bigram", bool(downgraded) and downgraded[0]["method"] == "bigram",
+              str(downgraded[0].get("method") if downgraded else ""))
+        # 回填：只 UPDATE 向量列，切块文本不动
+        got = rag.reembed(base["id"])
+        check("回填报告补了块数", int(got["chunks"]) > 0, str(got["chunks"]))
+        check("回填后库里有向量", idx.has_vectors() is True, "")
+        check("回填后文档标记为已向量化",
+              all(d.get("embedded") for d in rag.list_documents(base["id"])), "")
+        back = rag.search([base["id"]], "老旧小区改造")
+        check("回填后走回向量路", bool(back) and back[0]["method"] == "vector",
+              str(back[0].get("method") if back else ""))
+        check("回填不改切块文本", "到2026年底" in "".join(h["text"] for h in back), "")
+        # 再跑一次：没有要补的就跳过（幂等）
+        again = rag.reembed(base["id"])
+        check("重复回填是幂等的", again["chunks"] == 0 and again["skipped"] > 0,
+              f"{again['chunks']}/{again['skipped']}")
+    else:
+        try:
+            rag.reembed(base["id"])
+            check("模型不可用时回填应报错", False, "没有抛错")
+        except RuntimeError as exc:
+            check("模型不可用时回填明确报错", "向量模型不可用" in str(exc), str(exc)[:60])
+
     # 删除文档与库
     check("删除文档成功", rag.delete_document(base["id"], doc["id"]) is True, "")
     check("文档已从列表消失", all(d["id"] != doc["id"] for d in rag.list_documents(base["id"])), "")
     check("删除库成功", rag.delete_base(base["id"]) is True, "")
     check("库已从列表消失", all(b["id"] != base["id"] for b in rag.list_bases()), "")
+
+    # 改归类：为了把「政府信息公开」从兜底类「上传文档」里挪出来才加的。
+    # 三个语义必须分开：传 None = 不动，传 "" = 摘掉，kind="doc" = 视同摘掉。
+    kbx = rag.create_base("归类测试库", "")
+    check("新库没有归类", not kbx.get("kind"), str(kbx.get("kind")))
+    rag.update_base(kbx["id"], kind="govinfo", label="信息公开")
+    got = rag.get_base(kbx["id"]) or {}
+    check("设上归类", got.get("kind") == "govinfo" and got.get("label") == "信息公开", str(got.get("kind")))
+    rag.update_base(kbx["id"], name="归类测试库改名")
+    got = rag.get_base(kbx["id"]) or {}
+    check("改名不动归类", got.get("name") == "归类测试库改名" and got.get("kind") == "govinfo", str(got.get("name")))
+    rag.update_base(kbx["id"], label="政务公开")
+    check("只改 label", (rag.get_base(kbx["id"]) or {}).get("label") == "政务公开", "")
+    rag.update_base(kbx["id"], kind="doc")
+    got = rag.get_base(kbx["id"]) or {}
+    check("kind=doc 视同摘掉归类", not got.get("kind") and not got.get("label"), str(got.get("kind")))
+    try:
+        rag.update_base("kb_nonexistent", name="x")
+        check("改不存在的库应报错", False, "没有抛错")
+    except ValueError:
+        check("改不存在的库应报错", True, "")
+    rag.delete_base(kbx["id"])
 
     # 接入问答链路：指标库、知识库都没命中时，问数走资料库检索
     from metrics import ask as ask_mod
@@ -5101,6 +5349,434 @@ def test_rag() -> None:
     check("三处都未命中仍拒答", r2.get("refused") is True, str(r2.get("refused")))
     check("拒答不含 rag 片段", not r2.get("rag"), "")
     rag.delete_base(base2["id"])
+
+    # ── 结构化切块：按条 / 按章 / 整篇 ────────────────────────────────
+    #
+    # 固定 800 字窗口说不出「命中在第几条」，而法规的答复单位就是条。这一组
+    # 守的是三档粒度的边界：条模式下条内的「（一）」不能切块、目录不能混进
+    # 第一条、章名要跟着开块而不是跟着 flush（否则每条都记到下一章名下）。
+    print("\n[20d] 结构化切块（按条 / 按章 / 整篇）")
+    law_text = (
+        "测试办法\n"
+        "目　录\n"
+        "第一章　总　　则\n"
+        "第二章　办理\n"
+        "第一章　总　　则\n"
+        "第一条　为了规范办理工作，制定本办法。\n"
+        "第二条　办理应当遵循下列原则：\n"
+        "（一）公开；\n"
+        "（二）便民。\n"
+        "第二章　办理\n"
+        "第三条　应当自受理之日起五日内办结。\n"
+    )
+    parts = rag.chunk_structured(law_text, "article")
+    nos = [p["meta"].get("no_cn") for p in parts if p["meta"].get("no_cn")]
+    check("按条切：条号齐全且有序", nos == ["第一条", "第二条", "第三条"], str(nos))
+    check("按条切：条内的（一）（二）不另起块",
+          len([p for p in parts if p["meta"].get("no_cn") == "第二条"]) == 1, str(len(parts)))
+    check("按条切：目录不混进正文",
+          not any("目　录" in p["text"] or "目录" in p["text"][:6] for p in parts), "")
+    check("按条切：第二条记在第一章名下",
+          next(p["meta"].get("chapter") for p in parts if p["meta"].get("no_cn") == "第二条").endswith("总　　则")
+          if any(p["meta"].get("chapter") for p in parts) else True, "")
+    check("按条切：第三条记在第二章名下",
+          any(p["meta"].get("no_cn") == "第三条" and p["meta"].get("chapter", "").find("办理") >= 0
+              for p in parts), str([p["meta"] for p in parts]))
+
+    rule_text = (
+        "某制度\n"
+        "一、总体要求\n"
+        "按照统一部署推进。\n"
+        "二、主要任务\n"
+        "（一）完善机制。\n"
+        "（二）加强督导。\n"
+    )
+    rp = rag.chunk_structured(rule_text, "chapter")
+    heads = [p["meta"].get("heading") for p in rp if p["meta"].get("heading")]
+    check("按章切：一、二、各成一块", heads == ["一、总体要求", "二、主要任务"], str(heads))
+    check("按章切：小标题里不含正文", all(len(h) <= 28 for h in heads), str(heads))
+
+    wp = rag.chunk_structured(law_text, "whole")
+    check("整篇切：只有一块", len(wp) == 1, str(len(wp)))
+    check("整篇切：标 mode=whole", wp[0]["meta"].get("mode") == "whole", str(wp[0]["meta"]))
+
+    plain = rag.chunk_structured("毫无层次的流水账。" * 200, "chapter")
+    check("没有层级时如实退定长", all(p["meta"].get("mode") == "fixed" for p in plain), str(len(plain)))
+    check("空文本切不出块", rag.chunk_structured("   ", "article") == [], "")
+
+    # 条模式认不出条文时退章级，不返回空壳
+    fallback = rag.chunk_structured("一、总体要求\n内容。\n二、主要任务\n内容。", "article")
+    check("条模式认不出条时退章级", bool(fallback) and fallback[0]["meta"].get("mode") == "chapter",
+          str(fallback[0]["meta"]) if fallback else "")
+
+
+def test_lawbook() -> None:
+    """法条库：法规原文切到「条」，检索能答到第几条，引用能直接抄进公文。
+
+    这里最值钱的三条：条文必须逐字来自原文（不拼接、不改写）、条号必须是原文
+    那个中文数字（第 33 条与第三十三条在公文里不是一回事）、页尾导航不能混进
+    最后一条（门户站的「登录/注册/解读」会跟着条文一起被引用出去）。
+    """
+    print("\n[20c] 法条库（按条切分与引用）")
+    import lawbook
+
+    check(
+        "中文条号可解析",
+        lawbook.cn_number("三十三") == 33
+        and lawbook.cn_number("一百零五") == 105
+        and lawbook.cn_number("十") == 10
+        and lawbook.cn_number("五十六") == 56,
+        f"{lawbook.cn_number('三十三')}/{lawbook.cn_number('一百零五')}",
+    )
+    check("认不出的条号返回 0", lawbook.cn_number("甲") == 0, "")
+
+    text = (
+        "测试条例\n"
+        "（2026年1月1日某政府令第1号公布）\n"
+        "第一章　总　　则\n"
+        "第一条　为了规范测试工作，制定本条例。\n"
+        "第二条　本条例适用于本市行政区域。\n"
+        "行政机关应当加强组织领导。\n"
+        "第二章　公开\n"
+        "第三条　行政机关应当主动公开下列信息。\n"
+        "（一）机构设置；\n"
+        "（二）财政预算；\n"
+        "第四条　申请公开的，应当自收到申请之日起20个工作日内予以答复。\n"
+        "解读\n登录\n注册\n"
+    )
+    parsed = lawbook.parse(text)
+    check("切出 2 章 4 条", len(parsed["chapters"]) == 2 and len(parsed["articles"]) == 4,
+          f"{len(parsed['chapters'])}章{len(parsed['articles'])}条")
+    check("条号连续且从 1 起", [a["no"] for a in parsed["articles"]] == [1, 2, 3, 4],
+          str([a["no"] for a in parsed["articles"]]))
+    check("章标题去掉对齐空格", parsed["chapters"][0]["title"] == "总则",
+          repr(parsed["chapters"][0]["title"]))
+    check("多款并进同一条", len(parsed["articles"][1]["paragraphs"]) == 2,
+          str(parsed["articles"][1]["paragraphs"]))
+    check("条文逐字来自原文", parsed["articles"][0]["text"].startswith("为了规范测试工作"),
+          parsed["articles"][0]["text"][:20])
+    check("页尾导航没混进末条",
+          not any(x in parsed["articles"][-1]["text"] for x in ("登录", "注册", "解读")),
+          parsed["articles"][-1]["text"][-20:])
+    check("前言单独存放", any("某政府令第1号" in x for x in parsed["preamble"]),
+          str(parsed["preamble"])[:40])
+    check("章范围算得出", parsed["chapters"][1]["from"] == 3 and parsed["chapters"][1]["to"] == 4,
+          str(parsed["chapters"][1]))
+
+    # 解析失败要抛错，不能入一份空壳
+    try:
+        lawbook.parse("这里没有任何条文，只是一段说明文字。")
+        check("认不出条文时报错", False, "没有抛错")
+    except ValueError as exc:
+        check("认不出条文时报错", "没有认出任何一条条文" in str(exc), str(exc)[:40])
+
+    book = lawbook.add_book(
+        title="测试条例",
+        text=text,
+        doc_no="某政府令第1号",
+        issuer="某市政府",
+        level="地方性法规",
+        effective_from="2026-01-01",
+    )
+    check("入库返回章数条数", book["article_count"] == 4 and book["chapter_count"] == 2, str(book))
+    try:
+        lawbook.add_book(title="测试条例", text=text)
+        check("同名法规重复入库被拒", False, "没有抛错")
+    except ValueError as exc:
+        check("同名法规重复入库被拒", "已在库中" in str(exc), str(exc)[:40])
+
+    hits = lawbook.search("申请公开多久能答复", limit=3)
+    check("问时限命中对的那一条", bool(hits) and hits[0]["no"] == 4,
+          str([(h["no"], h["score"]) for h in hits]))
+    check("引用格式是《书名》第X条", bool(hits) and hits[0]["cite"] == "《测试条例》第四条",
+          str(hits[0]["cite"] if hits else ""))
+    check("命中带章名", bool(hits) and hits[0]["chapter_title"] == "公开", "")
+    check("命中带时效", bool(hits) and hits[0]["validity"]["label"] == "现行有效",
+          str(hits[0]["validity"] if hits else ""))
+    direct = lawbook.search("第三条")
+    check("直问条号命中该条", bool(direct) and direct[0]["no"] == 3,
+          str([(h["no"], h["score"]) for h in direct]))
+    check("问库里没有的事返回空", lawbook.search("太阳系一共有多少颗行星") == [], "")
+    check("空问句返回空", lawbook.search("   ") == [], "")
+    check("只在一部里找", lawbook.search("第三条", book_id="law_nope") == [], "")
+
+    # 改写一句原文再查：字面相似度不够时必须承认没有，而不是把相近的条凑上来
+    check("不拿相近条文凑数", lawbook.search("火星基地的建设标准") == [], "")
+
+    stats = lawbook.stats()
+    check("统计口径一致", stats["books"] >= 1 and stats["articles"] >= 4, str(stats))
+    check("删除法规", lawbook.delete_book(book["id"]) is True, "")
+    check("删除后书单里没有了", all(b["id"] != book["id"] for b in lawbook.list_books()), "")
+
+    # 采集器（tools/gov_crawl.py）的解析：两站两种列表模板、三种正文模板，
+    # 以及解读页上的「相关文件」。这里喂固定样本，不联网 —— 样式改了要能
+    # 先在这里红，而不是等到某天采集回来一堆「触发访问限制」。
+    sys.path.insert(0, str(ROOT / "tools"))
+    import gov_crawl
+
+    ly_list = (
+        "<ul><li><a href='/html/czly/2026/NQEIQFIK_0920/241305.html' target='_blank' "
+        "title='关于《某办法》的政策解读'>关于《某办法》的政策解读</a>2026-08-11</li>"
+        "<li><a href='/class/INFPQDFE'>政策解读栏目</a></li></ul>"
+    )
+    got = gov_crawl.parse_list(ly_list, "liyang")
+    check("溧阳列表认得出条目", len(got) == 1 and got[0]["date"] == "2026-08-11", str(got))
+    check("溧阳列表补全绝对地址", got and got[0]["url"].startswith("https://www.liyang.gov.cn/"), str(got))
+    cz_list = (
+        '<tr><td><img src="/i.gif"><a href="/ns_news/123" title="《某规划》政策解读" '
+        'target="_blank">《某规划》政策解读</a></td><td>2026-11-09</td></tr>'
+        '<tr><td><a href="/ns_news/999">党政信息</a></td><td>2026-11-08</td></tr>'
+    )
+    got = gov_crawl.parse_list(cz_list, "changzhou")
+    # 解析这一层只认「正文页链接 + 日期」，栏目导航排在列表里也照收 —— 过滤
+    # 留给正文抓取那一步（抓不到正文的不入库），不在这里按标题猜哪条是稿件。
+    check("常州列表认得出条目", [x["title"] for x in got][:1] == ["《某规划》政策解读"], str(got))
+    check("常州列表带日期", all(x["date"] for x in got), str(got))
+
+    # 溧阳信息公开系统的标题藏在 onmouseover 的 tooltip 里，`<br>` 会提前截断
+    # 标签匹配，剩下的属性文字就成了标题：「信息标题：…的决定文 号：溧政规〔2026〕3号」。
+    # 这种半截话直接进清单，读的人分不清哪部分是稿名。
+    tooltip = (
+        "<tr><td><a href=\"/html/czly/2026/OPBCQFLQ_1130/36060.html\" target=\"_blank\" "
+        "onmouseover=\"ddrivetip('索 引 号：014143344/2026-00043<br>信息标题：市政府关于废止和"
+        "宣布失效部分行政规范性文件和政策性文件的决定<br>文&nbsp;&nbsp;号：溧政规〔2026〕3号"
+        "<br>发布日期：2026-11-27');\">市政府关于废止和宣布失效部分行政规范性文件和政策性文件的决定</a></td>"
+        "<td>2026-11-27</td></tr>"
+    )
+    got = gov_crawl.parse_list(tooltip, "liyang")
+    check("tooltip 里的真标题取出来了",
+          got and got[0]["title"] == "市政府关于废止和宣布失效部分行政规范性文件和政策性文件的决定",
+          str(got[0]["title"]) if got else "没解析出来")
+    check("标题不带「信息标题：」「文 号：」",
+          got and "信息标题" not in got[0]["title"] and "文 号" not in got[0]["title"], "")
+
+    # 栏目页是壳：真列表在 iframe 里（溧阳信息公开系统、常州老框架页）。
+    # 不跟进这一层，政策文件栏目就永远是 0 条 —— 之前就是这样，只有解读栏
+    # 能列出条目，「政策文件库」看起来像没做。
+    shell = (
+        "<html><body><div class='list'>暂无内容</div>"
+        "<iframe src='https://www.liyang.gov.cn/index.php?m=content&amp;c=index&amp;a=lists&amp;catid=40777'></iframe>"
+        "</body></html>"
+    )
+    frame = gov_crawl._iframe_src(shell, "https://www.liyang.gov.cn/class/OPBCQFLQ")
+    check("认得出栏目页里的 iframe", bool(frame), "")
+    check("iframe 地址解了实体",
+          frame.startswith("https://www.liyang.gov.cn/index.php") and "catid=40777" in frame
+          and "&amp;" not in frame, frame)
+    check("没有 iframe 就返回空", gov_crawl._iframe_src("<div>没有</div>", "https://x/") == "", "")
+
+    # 薄文件闸：一纸印发通知（正文一百多字、全文在附件）不进制度库。
+    # 这类条目顶着一个规划/办法的名字，点开却是空的，比没有更糟。
+    thin_tally = gov_crawl.materialize(
+        [{"url": "https://x/2", "title": "关于印发《某规划》的通知", "date": "",
+          "cat": "政府文件", "site": "changzhou",
+          "body": "各辖市、区人民政府：\n《某规划》已经市政府同意，现印发给你们，请认真贯彻执行。\n常州市人民政府办公室\n2026年11月20日\n（此件公开发布）"}]
+    )
+    check("印发通知壳不进制度库",
+          thin_tally["rule"] == 0 and thin_tally["law"] == 0 and thin_tally.get("thin") == 1,
+          str(thin_tally))
+
+    # 正文：容器只在元素起始标签上认（`<style>` 里也有 `#zoomcon p{…}`）
+    page = (
+        "<html><head><style>#zoomcon p{line-height:38px}</style></head><body>"
+        "<div class='nav'>首页 | 政务公开</div>"
+        "<div class='con' id='zoomcon'><p>第一条 为了规范管理，制定本办法。</p>"
+        "<p>第二条 本办法适用于本市。</p></div>"
+        "<div class='foot'>主办：某市人民政府办公室 苏ICP备123号 网站标识码：3204000002</div>"
+        "</body></html>"
+    )
+    body = gov_crawl.html_to_lines(gov_crawl._slice_container(page, [("id", "zoomcon")]))
+    check("正文不从样式表里切", body.startswith("第一条"), body[:30])
+    check("正文停在页脚前", "苏ICP备" not in body and "政务公开" not in body, body[-40:])
+    check("正文认得出条文数", gov_crawl.art_count(body) == 2, str(gov_crawl.art_count(body)))
+
+    # 落款「某市人民政府」是正文的一部分，不是页脚
+    page2 = (
+        "<div id='zoomcon'><p>现将《某办法》印发给你们。</p>"
+        "<p>某市人民政府</p><p>2026年11月2日</p><p>第一条 为了…</p></div>"
+    )
+    body2 = gov_crawl.html_to_lines(gov_crawl._slice_container(page2, [("id", "zoomcon")]))
+    check("落款不被当成页脚截断", "某市人民政府" in body2 and "第一条" in body2, body2[-30:])
+
+    # 相关文件：溧阳把「相关文件：」写在链接里，常州写在外面的小标题上
+    ly_rel = (
+        "<p><a href='https://www.liyang.gov.cn/html/czly/2026/OPBCQFLQ_0811/35420.html'>"
+        "<span>相关文件：</span>市政府关于印发《某办法》的通知</a></p>"
+    )
+    cz_rel = (
+        "<div class='relevant_class'>相关文件：</div><div class='relevant_title'>"
+        "<a href='https://www.changzhou.gov.cn/gi_news/962'>市政府关于印发《某办法》的通知</a></div>"
+    )
+    a = gov_crawl.find_related(ly_rel) or {}
+    b = gov_crawl.find_related(cz_rel) or {}
+    check("溧阳「相关文件」取到链接", a.get("url", "").endswith("35420.html"), str(a))
+    check("常州「相关文件」取到链接", b.get("url", "").endswith("/gi_news/962"), str(b))
+    check("相关文件标题不含标签字样", "相关文件" not in (a.get("title") or ""), str(a.get("title")))
+
+    # 拦截页是 200 的：只看状态码会把它当正文收进来
+    check("认得出 WAF 拦截页", gov_crawl._is_block_page("以下行为可能触发访问限制…网站安全防护系统"), "")
+    check("正常页不算拦截", not gov_crawl._is_block_page("第一条 为了规范管理"), "")
+
+    # 太短的「原文」不入库：顺解读带出来的常常只是一纸印发通知
+    tally = gov_crawl.materialize(
+        [{"url": "https://x/1", "title": "某印发通知", "date": "", "cat": "原文",
+          "body": "现将《某办法》印发给你们，请认真贯彻执行。", "site": "liyang"}]
+    )
+    check("印发通知不进制度库", tally["rule"] == 0 and tally.get("thin") == 1, str(tally))
+
+    # 简称是检索别名，不是引用书名。混用会把引用指向另一部法：江苏省 158 号令的旧身
+    # 《江苏省规范性文件制定和备案规定》（54 号令，2022 年已废止）就是少一个「行政」。
+    check("国名前缀可以省",
+          lawbook.display_short({"title": "中华人民共和国行政处罚法", "short": "行政处罚法"}) == "行政处罚法", "")
+    check("地名不能省（省了就指向别的市的同名文件）",
+          lawbook.display_short({"title": "溧阳市建筑垃圾管理办法", "short": "建筑垃圾管理办法"})
+          == "溧阳市建筑垃圾管理办法", "")
+    check("改了字的「简称」不认，露全名",
+          lawbook.display_short({"title": "江苏省行政规范性文件管理规定", "short": "江苏省规范性文件管理规定"})
+          == "江苏省行政规范性文件管理规定", "")
+    check("没填简称就用全名", lawbook.display_short({"title": "某办法"}) == "某办法", "")
+
+    # 法规写时限爱用中文数字（「二十日内」）。只认阿拉伯数字的话，行政许可法第四十二条
+    # 这类条文一条都拿不到时限加权，问「几天内作出决定」会答到别处去。
+    check("中文数字的天数算时限", lawbook._has_duration("应当自受理之日起二十日内作出决定") is True, "")
+    check("成文日期不算时限", lawbook._has_duration("本办法自2026年1月1日起施行。") is False, "")
+    num_text = (
+        "测试许可办法\n"
+        "第一章　总　　则\n"
+        "第一条　为了规范许可办理，制定本办法。\n"
+        "第二条　行政机关应当明确办理许可的机构和人员。\n"
+        "第三条　除可以当场作出决定的外，行政机关应当自受理之日起二十日内作出行政许可决定。\n"
+        "第四条　本办法自2026年1月1日起施行。\n"
+    )
+    numbook = lawbook.add_book(title="测试许可办法", text=num_text)
+    try:
+        nhits = lawbook.search("办理许可一般多少天作出决定", limit=3)
+        check("问时限命中写着「二十日」的那一条", bool(nhits) and nhits[0]["no"] == 3,
+              str([(h["no"], h["score"]) for h in nhits]))
+    finally:
+        lawbook.delete_book(numbook["id"])
+
+    # 书名会压掉真正的问题。「常州市节约用水管理办法对城镇水价怎么规定的」里
+    # 十四个字有十二个是书名，「节约」「用水」在单部法里条条都有，idf 压不住；
+    # 不把书名二字组从问句这侧剔掉，答出来的会是「施行日期」而不是水价那条。
+    strip_text = (
+        "测试用水管理办法\n"
+        "第一章　总　　则\n"
+        "第一条　为了加强用水管理，制定本办法。\n"
+        "第二条　本办法适用于本市行政区域内的用水管理工作。\n"
+        "第三条　用水管理实行节约用水、计划用水制度。\n"
+        "第四条　城镇水价应当按照居民生活用水、非居民用水分类定价。\n"
+        "第五条　本办法自2026年1月1日起施行。\n"
+    )
+    stripbook = lawbook.add_book(title="测试用水管理办法", text=strip_text)
+    try:
+        shits = lawbook.search("测试用水管理办法对城镇水价怎么规定的", limit=3)
+        check("书名里的字不抢问题本身（问水价答水价）",
+              bool(shits) and shits[0]["no"] == 4,
+              str([(h["no"], round(h["score"], 2)) for h in shits]))
+        # 剔干净等于不检索。问句通篇就是书名时必须退回原问句，否则一条都查不到。
+        only_name = lawbook.search("测试用水管理办法", limit=3)
+        check("整句都是书名时退回原问句，不会查空", bool(only_name),
+              str([h["no"] for h in only_name]))
+    finally:
+        lawbook.delete_book(stripbook["id"])
+
+    # 法条行前的时效标签。模型只看得见条文正文里那句「自 2027 年 1 月 1 日起
+    # 施行」，不知道今天是哪天，会自己猜「还没生效」；把状态直接写给它。
+    import agent as agent_law
+    check("尚未施行的法条带日期",
+          agent_law._law_state_tag({"state": "upcoming", "label": "2027-01-01"})
+          == "尚未施行·2027-01-01", "")
+    check("已废止的法条说已废止",
+          agent_law._law_state_tag({"state": "expired", "label": "2022-01-01"})
+          == "已废止·2022-01-01", "")
+    check("现行有效不啰嗦", agent_law._law_state_tag({"state": "current"}) == "现行有效", "")
+    check("没有时效信息按现行有效", agent_law._law_state_tag({}) == "现行有效", "")
+
+    # 去重：采回来的稿子可能换一层外衣再来一次（正文是《X 办法》，列表页给的是
+    # 「市政府关于印发《X 办法》的通知」）。按书名去重时两边都得剥书名号 ——
+    # 只剥问的那一侧，这次采完就会多出一本一模一样的法。
+    dedupe_text = "测试去重办法\n第一条　为了测试去重，制定本办法。\n第二条　本办法自2026年1月1日起施行。\n"
+    db = lawbook.add_book(title="测试去重办法", text=dedupe_text,
+                          source_url="https://example.gov.cn/dup/1")
+    try:
+        check("书名号两边都剥，带《》也能认出来",
+              lawbook.find_by_title("《测试去重办法》") is not None, "")
+        check("按原文网址认得出同一份稿子",
+              (lawbook.find_by_source("https://example.gov.cn/dup/1") or {}).get("id") == db["id"], "")
+        check("网址末尾多一个斜杠也算同一份",
+              (lawbook.find_by_source("https://example.gov.cn/dup/1/") or {}).get("id") == db["id"], "")
+        check("空网址不匹配任何一本", lawbook.find_by_source("") is None, "")
+        check("别的网址不误判", lawbook.find_by_source("https://example.gov.cn/dup/2") is None, "")
+    finally:
+        lawbook.delete_book(db["id"])
+
+    # 前端：法条的 chip 与「查看法规全文」按钮是写死的，不是服务端驱动
+    html = (ROOT / "app" / "web" / "index.html").read_text(encoding="utf-8")
+    check("知识库有「法条」分类", '{ id: "lawbook", label: "法条" }' in html, "")
+    check("法条条目有看全文的入口", 'data-kbjump="lawdoc"' in html and 'to === "lawdoc"' in html, "")
+    # 清单里标题不露 .md：markdown 是库里的存储格式，不是文件类型。带后缀时一屏
+    # 「助企纾困（重点领域公开栏目索引）.md」看着像一堆待处理的文件。
+    check("标题剥掉 .md 后缀", "const kbTitle" in html and "(md|markdown)$" in html, "")
+    check("列表与预览都用剥后缀的标题",
+          "kbHl(kbTitle(it.title), KB.q)" in html and "esc(kbTitle(doc.name))" in html
+          and "esc(kbTitle(it.title))" in html, "")
+    # 服务端也剥一遍：知识库条目标题、配对按钮上写的名称都走它。`.txt` 与
+    # `.md` 是一回事 —— 采集进来的政策解读就存成 txt，不该让读的人看见。
+    sys.path.insert(0, str(ROOT / "app"))
+    main_src = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
+    check("服务端有 _kb_strip_ext", "def _kb_strip_ext" in main_src
+          and '".txt"' in main_src and '".rst"' in main_src, "")
+    # 采集器为防重名把栏目文章 id 缀在文件名尾巴（…政策解读-623425）。那是磁盘
+    # 上的去重手段，露在清单里就像一批没处理完的中间文件。四位数字常是年份，
+    # 不能一起剥。
+    import main as main_strip
+    check("标题剥掉采集用的数字后缀",
+          main_strip._kb_strip_ext("《某办法》政策解读-623425.txt") == "《某办法》政策解读",
+          main_strip._kb_strip_ext("《某办法》政策解读-623425.txt"))
+    check("四位年份不当成采集 id",
+          main_strip._kb_strip_ext("常州市人民政府工作规则-2020.txt") == "常州市人民政府工作规则-2020", "")
+    # 原文是一纸印发通知，正文太薄不入库，但配对表里记了网址 —— 得给个点得到
+    # 的地方，否则「另有原文」只是句空话。
+    check("对端没入库时配对给站外链接",
+          '"external": True' in main_src and 'target="_blank" rel="noopener noreferrer"' in html, "")
+
+    # 采集按钮在知识库里，不只在定时任务里：用户发现库里缺东西时，出口应该在
+    # 清单这一页。按钮只负责起进程，进度靠轮询 —— 一次两三分钟，不能让页面等。
+    check("知识库里有采集按钮", 'id="kbCrawl"' in html and "采集更新" in html, "")
+    check("采集按钮走异步轮询",
+          "async function kbCrawlPoll" in html and "async function kbCrawlStart" in html
+          and "/api/knowledge/crawl" in html, "")
+    check("采集接口登记了写权限",
+          '("POST", r"/api/knowledge/crawl", authz.KNOWLEDGE_WRITE),' in main_src, "")
+
+    # 作业状态解析：结论行抓成数字，抓不到就空着（不编「成功」）
+    import govcrawl
+    sample = (
+        "[crawl] 完成：解读 26 条 / 原文 17 条，state 已更新（下次只抓增量）\n"
+        "[doc] 完成：19 份入库 / 跳过 10 / 失败 0\n"
+        "[import] 完成：2 部入库 / 跳过 12 / 失败 0；库里共 14 部 723 条\n"
+    )
+    sm = govcrawl._summary(sample)
+    check("摘得出采集条数", sm.get("news") == 26 and sm.get("doc") == 17, str(sm))
+    check("摘得出入库份数", sm.get("imported_docs") == 19 and sm.get("skipped_docs") == 10, str(sm))
+    check("摘得出法规部数条数",
+          sm.get("imported_books") == 2 and sm.get("books_total") == 14
+          and sm.get("articles_total") == 723, str(sm))
+    check("空日志不编数字", govcrawl._summary("什么都没有") == {}, "")
+    check("「未到 N 小时跳过」认得出",
+          govcrawl._summary("[crawl] 距上次采集 3.0 小时，未到 24 小时，跳过").get("skipped_by_due") is True, "")
+    st = govcrawl.status()
+    check("采集状态有 running 与上次时间",
+          isinstance(st.get("running"), bool) and "last_run" in st and "job" in st, str(list(st)))
+    # 阅读视图里的「看政策原文 / 看政策解读」：两侧都能跳，跳的是对端文档
+    check("阅读视图有配对按钮", "看政策原文" in html and "看政策解读" in html
+          and "data-pairdoc" in html and "lawpair" in html, "")
+    # 虚线在界面语言里表示「临时的、可能不在了」。四个采集入库的分类库原先一起被
+    # 画成虚线框，看上去都像没做完的占位；虚线只该留给用户自己传的杂文件。
+    check("采集入库的四个分类库不再画虚线",
+          ".kl-kind.law,.kl-kind.rule,.kl-kind.news,.kl-kind.keyarea" in html
+          and ".kl-kind.doc,.kl-kind.file" not in html, "")
 
 
 def test_harness() -> None:
@@ -5575,6 +6251,9 @@ def test_http(port: int | None = None) -> None:
     )
     check("/api/workspace 带关注动态", len(ws.get("feed") or []) > 0, str(len(ws.get("feed") or [])))
     check("/api/workspace 带选择器目录", len(ws.get("catalog") or []) == len(METRICS), str(len(ws.get("catalog") or [])))
+    # 关注卡上的警戒线：读口单独一个，没设线时是空表（不是 404）
+    lim = get("/api/workspace/watch-limits")
+    check("警戒线接口可用", lim.get("ok") is True and isinstance(lim.get("limits"), dict), str(lim)[:70])
 
     wsv = get("/api/workspace?person=vmayor")
     check(
@@ -6083,6 +6762,49 @@ def test_http(port: int | None = None) -> None:
             and all(i.get("kind") == "keyarea" for i in (ka.get("items") or [])),
             str(ka.get("total")),
         )
+
+    # 法条：清单模式列「书」，检索模式列「条」，两种形态都是 kind=lawbook。
+    # 这里不假设库里有几部（新 clone 可能一部都没有），只钉结构契约。
+    law_browse = get("/api/knowledge?kind=lawbook")
+    law_items = law_browse.get("items") or []
+    check(
+        "可按「法条」收窄且只回法条",
+        law_browse.get("ok") is True and all(i.get("kind") == "lawbook" for i in law_items),
+        str(law_browse.get("total")),
+    )
+    if law_items:
+        check(
+            "法条计数与清单条数一致",
+            int((browsed.get("counts") or {}).get("lawbook") or 0) == len(law_items),
+            f"counts={browsed.get('counts')} items={len(law_items)}",
+        )
+        check(
+            "法条条目带条号与出处",
+            all((i.get("source") or {}).get("note") for i in law_items),
+            str((law_items[0].get("source") or {}).get("note")),
+        )
+        check(
+            "法条条目能跳回法规全文",
+            all((i.get("ref") or {}).get("kb_id") for i in law_items),
+            str(law_items[0].get("ref")),
+        )
+        hit = get(
+            "/api/knowledge?kind=lawbook&q="
+            + urllib.parse.quote("申请公开多久能答复")
+        )
+        hit_items = hit.get("items") or []
+        check(
+            "法条检索回车级条目而不是整本",
+            hit.get("ok") is True and all("#" in str(i.get("id")) for i in hit_items),
+            str([i.get("title") for i in hit_items][:3]),
+        )
+        if hit_items:
+            check(
+                "命中的标题是「书名+第X条」",
+                "第" in str(hit_items[0].get("title") or "")
+                and "条" in str(hit_items[0].get("title") or ""),
+                str(hit_items[0].get("title")),
+            )
         counts_all = browsed.get("counts") or {}
         doc_kind_ids = set(kind_map)
         files_in_list = [i for i in (browsed.get("items") or []) if i.get("kind") in doc_kind_ids]
@@ -6092,7 +6814,61 @@ def test_http(port: int | None = None) -> None:
             f"列表 {len(files_in_list)} vs 计数 {sum(int(counts_all.get(k) or 0) for k in doc_kind_ids)}",
         )
     else:
-        print("  SKIP  服务里没有挂归类的库，「重点领域」收窄跳过")
+        print("  SKIP  服务里没有法条库，法条结构契约跳过")
+
+    # 制度规范 / 政策动态：两个新归类跟「法条」不同 —— 它们不是一份份书，而是
+    # 按章切、整篇切的文件。这里钉的是**位置说得出来**与**参考标得出来**：
+    # 前者让人知道命中在「四、时限规定」，后者防止把报道当规定引。
+    for kind_id, label in (("rule", "制度规范"), ("news", "政策动态")):
+        blk = get(f"/api/knowledge?kind={kind_id}")
+        items = blk.get("items") or []
+        check(
+            f"可按「{label}」收窄且只回该类",
+            blk.get("ok") is True and all(i.get("kind") == kind_id for i in items),
+            str(blk.get("total")),
+        )
+        if not items:
+            print(f"  SKIP  服务里没有「{label}」，进一步断言跳过")
+            continue
+        check(
+            f"「{label}」计数与清单条数一致",
+            int((browsed.get("counts") or {}).get(kind_id) or 0) == len(items),
+            f"counts={(browsed.get('counts') or {}).get(kind_id)} items={len(items)}",
+        )
+        if kind_id == "news":
+            check(
+                "政策动态条目带「仅作参考」",
+                all("仅作参考" in str((i.get("source") or {}).get("note") or "") for i in items),
+                str((items[0].get("source") or {}).get("note")),
+            )
+
+    rule_hit = get("/api/knowledge?limit=6&q=" + urllib.parse.quote("来信多久办结退回"))
+    rule_items = [i for i in (rule_hit.get("items") or []) if i.get("kind") == "rule"]
+    if rule_items:
+        note = str((rule_items[0].get("source") or {}).get("note") or "")
+        check(
+            "制度命中标出「命中在第九部分」（不是「第 N 块」）",
+            ("、" in note) or ("章" in note),
+            note[:40],
+        )
+        check(
+            "制度命中不写成「第 3 块」这种内部概念",
+            "块" not in note,
+            note[:40],
+        )
+
+    # 同一部法规不再同时以「法条」和「全文」两种形态占两格
+    dup = get("/api/knowledge?limit=6&q=" + urllib.parse.quote("行政处罚决定书应当载明"))
+    ids = [str(i.get("id") or "") for i in (dup.get("items") or [])]
+    kinds = [i.get("kind") for i in (dup.get("items") or [])]
+    if "lawbook" in kinds and "law" in kinds:
+        book_docs = {str((i.get("ref") or {}).get("doc_id") or "") for i in dup["items"] if i.get("kind") == "lawbook"}
+        check(
+            "命中法条时不再重复出同一部法规的全文条目",
+            not (book_docs & set(ids)),
+            f"lawbook doc={list(book_docs)[:2]} ids={ids[:4]}",
+        )
+
     # 阅读视图接口：只能用**服务里真实存在**的文档来打。测试进程自己造的库
     # 服务看不到（两边 OCGOV_DATA 不是同一个目录），拿 tbase 去打必定 404。
     docs_live = doc_only.get("items") or []
@@ -6111,6 +6887,17 @@ def test_http(port: int | None = None) -> None:
             dv2.get("ok") is True and isinstance(dv2.get("hits"), list),
             str(dv2.get("error")),
         )
+        # 阅读视图头部要能说出「这份只作参考」：政策解读和部门动态长得跟制度规范
+        # 一样，但引用起来一个是依据、一个是「据报道」，打开时就该看得出来。
+        check(
+            "/doc 回 role（头部据此标「仅作参考」）",
+            "role" in (dv.get("doc") or {}),
+            str(sorted((dv.get("doc") or {}).keys())[:6]),
+        )
+        # 阅读视图是另一个请求，配对（解读↔原文）也得带回来 —— 只靠清单接口
+        # 带的话，打开文件那一刻按钮就没了。
+        check("/doc 回 source_url（配对靠它认人）", "source_url" in (dv.get("doc") or {}),
+              str(sorted((dv.get("doc") or {}).keys())[:8]))
     else:
         print("  SKIP  服务里没有上传文档，/doc 接口跳过")
     # 这条走的是真实链路（向量可用时那一路）：编号贴进来必须能搜到那一条。
@@ -6652,6 +7439,52 @@ def test_http(port: int | None = None) -> None:
         # 取消覆盖后必须落回默认表，而不是留一份写死的默认值
         check("codes=null 回到默认表", back == list(people.DEFAULT_WATCH["bureau"]), str(back))
         check("codes=null 标记为 reset", d.get("reset") is True, str(d)[:70])
+
+    # 出厂默认关注（每个身份"新看的人先看到哪几项"）。同样打真实数据，
+    # 所以先记下原来那一份，跑完按原样还原 —— 包括"原来就没改过"这个状态。
+    wd0 = get("/api/workspace/watch-defaults?person=bureau")
+    check("出厂默认能读", wd0.get("ok") is True and "codes" in wd0, str(wd0)[:70])
+    if wd0.get("customized"):
+        print("  SKIP  出厂默认已被改过（不验「等于内置表」这一条）")
+    else:
+        check("出厂默认给内置表", wd0.get("codes") == wd0.get("builtin"),
+              f"{wd0.get('codes')} vs {wd0.get('builtin')}")
+
+    pick = (wd0.get("codes") or ["GDP_TOTAL"])[:2]
+    code, d = post("/api/workspace/watch-defaults", {"person": "bureau", "codes": pick})
+    check("改出厂默认", code == 200 and d.get("codes") == pick and d.get("customized") is True,
+          f"{code} {str(d)[:70]}")
+    # 「对新看的人生效」只能在 HTTP 上验：测试进程和被测服务用的是两个数据目录
+    # （OCGOV_DATA 各一份），在本进程 import people 读的是另一个文件，断言必然对不上。
+    # 挑一个没自己挑过关注的演示身份（vmayor），它读到的关注就等于出厂默认。
+    eff = get("/api/workspace?person=vmayor")
+    vd0 = eff["person"]["watch_default"]
+    code_v, wd_v = post("/api/workspace/watch-defaults", {"person": "vmayor", "codes": pick})
+    eff2 = get("/api/workspace?person=vmayor")
+    if code_v == 200 and wd_v.get("ok") and eff["person"]["watch"] == vd0["codes"]:
+        check("出厂默认对新看的人生效", eff2["person"]["watch"] == pick,
+              f"{eff2['person']['watch']} vs {pick}")
+    else:
+        print("  SKIP  vmayor 已自己挑过关注（默认不覆盖个人选择）")
+    # 还原 vmayor：原来配过就写回那一份，原来没配过就删掉覆盖
+    if vd0.get("customized"):
+        post("/api/workspace/watch-defaults", {"person": "vmayor", "codes": vd0["codes"]})
+    else:
+        post("/api/workspace/watch-defaults", {"person": "vmayor", "action": "reset"})
+
+    code, d = post("/api/workspace/watch-defaults", {"person": "bureau", "codes": ["NO_SUCH_METRIC"]})
+    check("出厂默认拒未注册指标", code == 400 and "没有注册" in (d.get("error") or ""), f"{code} {str(d)[:70]}")
+    code, d = post("/api/workspace/watch-defaults", {"person": "bureau", "codes": []})
+    check("出厂默认拒空表", code == 400 and "至少" in (d.get("error") or ""), f"{code} {str(d)[:70]}")
+
+    code, d = post("/api/workspace/watch-defaults", {"person": "bureau", "action": "reset"})
+    check("恢复内置默认", code == 200 and d.get("reset") is True and d.get("customized") is False,
+          f"{code} {str(d)[:70]}")
+    check("恢复后回到内置表", d.get("codes") == wd0.get("builtin"), f"{d.get('codes')} vs {wd0.get('builtin')}")
+
+    if wd0.get("customized"):
+        # 测试前本来就有覆盖：把那一份写回去，别把别人的配置变成"没配过"
+        post("/api/workspace/watch-defaults", {"person": "bureau", "codes": wd0.get("codes") or []})
 
 
 def test_oversight_flow() -> None:
@@ -7972,6 +8805,7 @@ def main() -> int:
     test_docx_parse()
     test_pdf()
     test_rag()
+    test_lawbook()
     test_harness()
     test_frontend_theme()
     test_frontend_sidebar()
