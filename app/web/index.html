@@ -1413,7 +1413,24 @@ html.embedded .drawer{top:0;height:100%}
   width:min(700px,94vw);max-height:86vh;background:var(--surface);border-radius:14px;
   display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 60px rgba(10,30,60,.28);
 }
+/* 顶部工具栏那五个弹窗（消息提醒 / AI 日程 / 材料助手 / 知识库 / 会议助手）
+   统一成 1200×800。它们干的是同一类事——一屏里把一件事办完，尺寸跳来跳去
+   只会让人每次都重新找一遍按钮在哪儿。
+   高度写死而不是 max-height：内部分栏（左清单 / 右正文）靠 flex:1 撑满，
+   没有确定高度时格子会缩回内容高度，右边的正文就滚不起来。 */
+#ntModal .modal-box,
+#calModal .modal-box,
+#docModal .modal-box,
+#meetModal .modal-box,
+#kbModal .modal-box{
+  width:min(1200px,96vw);height:min(800px,92vh);max-height:none;
+}
 .modal-head{display:flex;align-items:center;justify-content:space-between;padding:13px 18px;border-bottom:1px solid var(--line)}
+/* 弹窗体系的字号阶梯，五个顶部面板共用一套（别再临时加档）：
+     面板标题 14 · 详情主标题 15 · 列表条目标题 13
+     正文 12.5 · 次要信息（部门/时间/元信息） 11.5 · 字段标签/角标 10.5
+   之前这五块各写各的，累出 18 档（9/9.5/10/10.5/…/17），半像素一级，
+   切一次面板字就在跳。改字号先对这张表，别在局部写新值。 */
 .modal-head h3{margin:0;font-size:14px}
 .modal-head p{margin:3px 0 0;font-size:11px;color:var(--muted)}
 .modal-head p.head-note-off{display:none}
@@ -1425,8 +1442,6 @@ html.embedded .drawer{top:0;height:100%}
 /* 会议助手本身也是一个 .modal（同 z-index 60，且在本弹窗之后入 DOM），
    不抬高就会被它盖住 —— 而通知恰恰是从那个弹窗里点开的。 */
 #noticeModal{z-index:70}
-/* 腾讯会议配置同理：从会议详情里点开，不抬高会被会议助手盖住 */
-#wmCfgModal{z-index:72}
 .notice-ta{
   width:100%;min-height:44vh;max-height:70vh;padding:14px 16px;border:1px solid var(--line);border-radius:10px;
   background:var(--surface);color:var(--ink);font-size:13px;line-height:1.95;resize:vertical;
@@ -1539,34 +1554,113 @@ html.embedded .drawer{top:0;height:100%}
   color:var(--warn-ink);background:var(--warn-bg);border:1px solid var(--warn-line)
 }
 .rag-exp.soon{color:var(--brand);background:var(--brand-soft);border-color:var(--brand)}
-/* ---------------- 会议助手 ---------------- */
-.mt-box{width:min(1120px,96vw);max-height:88vh}
-.mt-body{display:grid;grid-template-columns:236px 1fr;gap:0;flex:1;min-height:0}
-.mt-list{
-  border-right:1px solid var(--line);padding:12px;overflow:auto;
-  display:flex;flex-direction:column;gap:6px;background:var(--surface-2);
+/* ---------------- 会议助手 ----------------
+   版式照设计稿：一块 1200×898 的浅底上摆两样东西 —— 左边 360 宽的会议清单，
+   右边一张白色工作面板。
+   为什么不和另外四个面板一样 800 高：这张面板要同时放「标题 + 三行字段 +
+   一屏原文」，800 高的时候原文框只剩半行，等于逼着人先滚再读。
+   左清单做成白卡而不是描边行：一屏里最多看到五行，卡片能把「哪一行是当前这条」
+   用整块的边界说清楚，描边行做不到。 */
+#meetModal .modal-box{
+  width:min(1200px,96vw);height:min(898px,92vh);max-height:none;
+  border-radius:12px;background:var(--surface);
 }
-.mt-new{width:100%;padding:6px 8px;font-size:12px}
+#meetModal .modal-head{
+  height:64px;padding:0 24px;border-bottom:0;background:var(--surface);flex:0 0 auto;
+}
+#meetModal .modal-head h3{font-size:14px;font-weight:600;color:var(--ink-2);letter-spacing:.02em}
+#meetModal .modal-x{font-size:16px;color:var(--faint)}
+#meetModal .modal-x:hover{color:var(--ink)}
+.mt-body{
+  display:grid;grid-template-columns:312px minmax(0,1fr);gap:18px;
+  padding:18px;flex:1;min-height:0;background:var(--bg);
+}
+.mt-side{display:flex;flex-direction:column;gap:12px;min-height:0;min-width:0}
+.mt-new{
+  flex:0 0 auto;height:34px;border:0;border-radius:4px;background:var(--brand);color:#fff;
+  font:inherit;font-size:13px;font-weight:600;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;gap:7px;
+}
+.mt-new:hover{background:var(--brand-2)}
+.mt-new svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+.mt-list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:10px;padding-right:4px}
+/* 这两条滚动条默认是系统宽条（白底灰槽），压在圆角面板上像贴了一条胶带 */
+.mt-list::-webkit-scrollbar,.mt-scroll::-webkit-scrollbar{width:6px;height:6px}
+.mt-list::-webkit-scrollbar-track,.mt-scroll::-webkit-scrollbar-track{background:transparent}
+.mt-list::-webkit-scrollbar-thumb,.mt-scroll::-webkit-scrollbar-thumb{background:var(--thumb);border-radius:3px}
+.mt-list::-webkit-scrollbar-thumb:hover,.mt-scroll::-webkit-scrollbar-thumb:hover{background:var(--faint)}
+.mt-list .mt-empty{padding:28px 8px}
 .mt-item{
-  border:1px solid var(--line);border-radius:8px;padding:8px 9px;cursor:pointer;
-  background:var(--surface);transition:.14s;
+  flex:0 0 auto;min-height:92px;box-sizing:border-box;padding:13px 14px 14px;cursor:pointer;
+  background:var(--surface);border-radius:10px;box-shadow:0 2px 8px rgba(23,43,77,.06);
+  transition:box-shadow .14s;
 }
-.mt-item:hover{border-color:var(--brand);}
-.mt-item.on{border-color:var(--brand);background:var(--brand-soft);}
-.mt-item b{display:block;font-size:12px;font-weight:600;line-height:1.45;margin-bottom:3px}
-.mt-item span{font-size:10.5px;color:var(--muted);display:block}
-.mt-detail{padding:14px 18px 18px;overflow:auto;min-width:0}
-.mt-head{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;margin-bottom:4px}
-.mt-head h4{margin:0;font-size:14px}
-.mt-meta{font-size:11.5px;color:var(--muted);margin:4px 0 0}
+.mt-item:hover{box-shadow:0 6px 18px rgba(23,43,77,.13)}
+/* 选中不换底色：换成浅蓝会把「参会 4 家」这类灰字压到看不清。
+   环必须画在卡片里侧（inset）：外环会被 .mt-list 的 overflow 裁掉左半条，
+   看上去就像「左边没框、右边有框」。inset 也不占内边距，卡片不会因选中而抖。 */
+.mt-item.on{box-shadow:inset 0 0 0 2px var(--brand),0 2px 8px rgba(23,43,77,.06)}
+.mt-item-top{display:flex;align-items:center;gap:7px;margin-bottom:7px}
+.mt-item-top b{
+  flex:0 1 auto;min-width:0;font-size:13px;font-weight:600;line-height:1.4;color:var(--ink);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.mt-item-sub,.mt-item-time{font-size:11.5px;line-height:1.55;color:var(--muted)}
+.mt-item-sub{margin-bottom:4px}
+.mt-item-time{font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 小标签：边长 24 的方块角，和输入框的 2px 圆角同一套语言 */
+.mt-badge{
+  flex:0 0 auto;display:inline-flex;align-items:center;height:19px;padding:0 6px;border-radius:2px;
+  font-size:10.5px;font-style:normal;font-weight:400;white-space:nowrap;
+  background:var(--brand-soft);color:var(--brand);
+}
+.mt-badge.ok{background:var(--ok-bg);color:var(--ok)}
+.mt-badge.warn{background:var(--warn-bg);color:var(--warn)}
+.mt-badge.plain{background:var(--surface-3);color:var(--muted)}
+.mt-detail{
+  min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;
+  background:var(--surface);border-radius:12px;box-shadow:0 2px 12px rgba(23,43,77,.06);
+}
+.mt-scroll{flex:1;min-height:0;overflow:auto;padding:18px 20px 6px}
+.mt-foot{
+  flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;
+  gap:10px;flex-wrap:wrap;padding:10px 20px 16px;
+}
+.mt-foot-l,.mt-foot-r{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.mt-h{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin:0 0 12px}
+/* 右侧详情的主标题，和知识库的 .kl-h h4 是同一个角色，统一 15px。
+   原先 17px 是某一轮样式调整顺手带上来的，不是设计稿定的 —— 两个面板并排点开，
+   一个 17 一个 15，切一次就觉得字在跳。字重这里 600、知识库 700 保留不动：
+   知识库标题压的是长正文，会议标题下面只有两行元信息，600 足够立住。 */
+.mt-h h4{margin:0;font-size:15px;font-weight:600;line-height:1.4;color:var(--ink)}
+.mt-meta{font-size:11.5px;line-height:1.7;color:var(--muted);margin:0 0 3px}
+.mt-note{font-size:11.5px;line-height:1.65;color:var(--faint);margin:0}
 .mt-wm{color:var(--brand);word-break:break-all}
 .mt-wm a{color:inherit}
-.mt-acts{display:flex;gap:6px;margin:10px 0 4px;flex-wrap:wrap}
-/* 说明文字单独占一行：和按钮挤在一行时，「未配置」那句会插在两个按钮中间，
-   读起来像是按钮名的一部分 */
-.mt-acts-hint{flex:1 0 100%;margin:2px 0 0}
+.mt-topics{display:flex;gap:8px;align-items:baseline}
+.mt-topics b{font-weight:600;color:var(--ink-2);flex:0 0 auto}
+/* 弹窗内的按钮统一 32 高、4 圆角：设计稿里三个次要按钮是蓝描边，
+   只有主操作是实心蓝。描边蓝比灰描边更「像能点」，也让同一行里
+   「能做什么」和「要你别点」分得开（删除用红描边）。 */
+#meetModal .mini{
+  height:28px;padding:0 11px;border-radius:4px;border:1px solid var(--brand);
+  background:var(--surface);color:var(--brand);font-size:12px;
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+}
+#meetModal .mini:hover{background:var(--brand-soft);color:var(--brand);border-color:var(--brand)}
+#meetModal .mini.primary{background:var(--brand);border-color:var(--brand);color:#fff}
+#meetModal .mini.primary:hover{background:var(--brand-2);border-color:var(--brand-2);color:#fff}
+#meetModal .mini.danger{border-color:var(--danger);color:var(--danger)}
+#meetModal .mini.danger:hover{background:var(--danger-bg);border-color:var(--danger);color:var(--danger)}
+#meetModal .mini:disabled,#meetModal .mini.primary:disabled{opacity:.45;cursor:default}
+#meetModal .mini.primary:disabled{background:var(--brand);border-color:var(--brand)}
+/* 深色下 --brand 被提亮（#5b95ff），白字压上去只有 2.6:1；翻成深色字才读得清。
+   这条要和 #meetModal 的选择器同权重以上，否则被上面的 color:#fff 盖掉。 */
+:root[data-theme="dark"] .mt-new,
+:root[data-theme="dark"] #meetModal .mini.primary{color:#0b1220}
+:root[data-theme="dark"] .mt-new:hover{color:#0b1220}
 
-/* 腾讯会议配置弹窗 */
+/* 腾讯会议面板（订会 / 取纪要 / 查会 + 连接设置都在同一个弹窗里） */
 .wm-box{width:min(760px,94vw)}
 .wm-state{padding:9px 11px;border-radius:8px;font-size:12px;line-height:1.7;margin-bottom:12px}
 .wm-state.ok{background:var(--ok-bg);color:var(--ok);border:1px solid var(--ok-line)}
@@ -1582,7 +1676,6 @@ html.embedded .drawer{top:0;height:100%}
 .wm-list b{color:var(--ink)}
 .wm-test{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
 #wmTestOut{flex:1 1 260px}
-.wm-link{color:var(--brand);cursor:pointer;text-decoration:none;border-bottom:1px dashed currentColor}
 
 .wm-acts{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:0 0 4px}
 .wm-act{display:flex;flex-direction:column;gap:3px;text-align:left;padding:10px 12px;border:1px solid var(--line);
@@ -1613,6 +1706,8 @@ html.embedded .drawer{top:0;height:100%}
   box-shadow:0 2px 8px rgba(13,84,200,.25)}
 .wm-primary:hover{background:var(--brand-2)}
 .wm-primary:disabled{opacity:.55;cursor:default;box-shadow:none}
+/* 会议助手本身也是个 .modal（同 z-index 60 且后入 DOM），面板从它里面点开，
+   不抬高就会被盖住 */
 #wmToolModal{z-index:74}
 .wm-form{display:grid;grid-template-columns:1fr 1fr;gap:10px 14px}
 .wm-f{display:flex;flex-direction:column;gap:4px}
@@ -1627,63 +1722,96 @@ html.embedded .drawer{top:0;height:100%}
 .wm-raw summary{font-size:11.5px;color:var(--muted);cursor:pointer}
 .wm-raw .wm-pre{margin-top:6px;max-height:220px}
 .mt-warn{
-  margin:8px 0;padding:7px 10px;border-radius:7px;font-size:11.5px;line-height:1.7;
+  margin:12px 0 0;padding:8px 11px;border-radius:4px;font-size:11.5px;line-height:1.7;
   background:var(--warn-bg);color:var(--warn);border:1px solid var(--warn-line);
 }
 .mt-warn.info{background:var(--info-bg);color:var(--info);border-color:var(--info-line)}
+/* 议定事项：一条一张卡。标题直接当输入框用 —— 抽错的往往是措辞，
+   就地改比「点编辑、弹一层、再保存」少两步。 */
 .mt-row{
-  border:1px solid var(--line);border-radius:9px;padding:9px 11px;margin-bottom:8px;background:var(--surface);
+  border:1px solid var(--line);border-radius:6px;padding:10px 12px;margin-top:8px;background:var(--surface);
 }
+.mt-row:hover{border-color:var(--brand)}
 .mt-row.bad{border-color:var(--warn-line);background:var(--surface)}
 .mt-row.done{border-color:var(--ok-line);background:var(--surface)}
-.mt-row-top{display:flex;align-items:center;gap:7px}
-.mt-row-top input[type=checkbox]{margin:0;cursor:pointer}
+.mt-row-top{display:flex;align-items:center;gap:8px}
+.mt-row-top input[type=checkbox]{width:13px;height:13px;margin:0;cursor:pointer;accent-color:var(--brand)}
 .mt-title{
   flex:1;min-width:0;border:1px solid transparent;background:transparent;font:inherit;
-  font-size:12.5px;font-weight:600;padding:3px 5px;border-radius:5px;color:var(--ink);
+  font-size:12.5px;font-weight:600;padding:3px 5px;border-radius:4px;color:var(--ink);
 }
 .mt-title:hover,.mt-title:focus{border-color:var(--line);background:var(--surface);outline:none}
-.mt-grid{display:grid;grid-template-columns:1.1fr .8fr 1.6fr;gap:6px;margin-top:6px}
-.mt-f{display:flex;flex-direction:column;gap:2px;min-width:0}
-.mt-f label{font-size:9.5px;color:var(--faint);letter-spacing:.3px}
+.mt-row:hover .mt-title:hover{border-color:var(--line)}
+.mt-grid{display:grid;grid-template-columns:1.1fr .8fr 1.6fr;gap:10px;margin-top:6px}
+.mt-f{display:flex;flex-direction:column;gap:4px;min-width:0}
+.mt-f label{font-size:10.5px;color:var(--muted)}
 .mt-f input,.mt-f select,.mt-f textarea{
-  font:inherit;font-size:11.5px;padding:3px 6px;border:1px solid var(--line);border-radius:5px;
+  font:inherit;font-size:12px;height:28px;padding:0 8px;border:1px solid var(--line);border-radius:2px;
   background:var(--surface);color:var(--ink-2);width:100%;box-sizing:border-box;
 }
 .mt-f input:focus,.mt-f select:focus{outline:none;border-color:var(--brand)}
 .mt-quote{
-  margin-top:6px;font-size:11px;color:var(--muted);line-height:1.65;
-  padding-left:8px;border-left:2px solid var(--line);word-break:break-all;
+  margin-top:8px;font-size:11.5px;color:var(--muted);line-height:1.65;
+  padding-left:9px;border-left:2px solid var(--line);word-break:break-all;
 }
-.mt-issues{margin-top:5px;display:flex;flex-wrap:wrap;gap:4px}
-.mt-iss{font-size:10px;padding:1px 6px;border-radius:20px;background:var(--warn-bg);color:var(--warn)}
-.mt-tag{font-size:10px;padding:1px 6px;border-radius:20px;flex:0 0 auto}
-/* 「待召开」和「已解析」在列表里长得一样的话，一眼分不出哪场会还没开 */
-.mt-plan{font-style:normal;font-size:9.5px;font-weight:400;color:var(--info);
-  background:var(--info-bg);border:1px solid var(--info-line);border-radius:8px;padding:0 5px;margin-left:5px}
+.mt-issues{margin-top:6px;display:flex;flex-wrap:wrap;gap:5px}
+.mt-iss{font-size:10.5px;padding:1px 7px;border-radius:2px;background:var(--warn-bg);color:var(--warn)}
+.mt-tag{
+  flex:0 0 auto;display:inline-flex;align-items:center;height:19px;padding:0 6px;border-radius:2px;
+  font-size:10.5px;white-space:nowrap;background:var(--brand-soft);color:var(--brand);
+}
 .mt-tag.ok{background:var(--ok-bg);color:var(--ok)}
 .mt-tag.bad{background:var(--warn-bg);color:var(--warn)}
 .mt-tag.done{background:var(--info-bg);color:var(--info)}
 .mt-tag.done.ov-link{cursor:pointer}
 .mt-tag.done.ov-link:hover{text-decoration:underline;background:var(--brand-soft);color:var(--brand)}
-.mt-empty{color:var(--faint);font-size:12px;text-align:center;padding:40px 16px;line-height:1.9}
+.mt-empty{color:var(--faint);font-size:12.5px;text-align:center;padding:36px 16px;line-height:1.9}
 /* 已发通知：一行一版，回执照实写（已读 3/5），未覆盖单位在该行下面单独点出来 */
-.mt-notices{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
-.mt-notices-hd{font-size:10.5px;color:var(--faint);margin-bottom:2px}
-.mt-notice-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
+.mt-notices{margin-top:16px;border-top:1px solid var(--line);padding-top:10px}
+.mt-notices-hd{font-size:11px;color:var(--faint);margin-bottom:2px}
+.mt-notice-row{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
 .mt-notice-row:last-child{border-bottom:0}
-.mt-notice-row b{font-size:12.5px;font-weight:500}
-.mt-notice-row .mt-meta{margin:3px 0 0}
-.mt-form{display:grid;grid-template-columns:1fr 1fr;gap:9px}
-.mt-form label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--muted)}
-.mt-form label.full{grid-column:1/-1}
+.mt-notice-row b{font-size:12px;font-weight:500}
+.mt-notice-row .mt-meta{margin:2px 0 0}
+/* 表单：上排短字段两列，下面是原文框。原文框吃掉剩余高度 —— 定高 110 的时候，
+   1200×898 的面板下半截是空的，而要在里面读/改的纪要恰恰是最长的那个字段。
+   两列而不是一列，是因为标题/时间/主持/单位都是短值，一列会把原文框挤到屏外。 */
+.mt-scroll.mt-fill{display:flex;flex-direction:column}
+.mt-scroll.mt-fill>*{flex:0 0 auto}
+.mt-form{display:flex;flex-direction:column;gap:12px;margin:18px 0 0}
+.mt-scroll.mt-fill .mt-form{flex:1 0 auto;min-height:0}
+.mt-ff{display:grid;grid-template-columns:1fr 1fr;gap:12px 18px}
+.mt-form label{display:flex;flex-direction:column;gap:5px;font-size:11.5px;color:var(--muted)}
+.mt-form label.full{flex:1;min-height:0}
 .mt-form input,.mt-form textarea{
-  font:inherit;font-size:12px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;
+  font:inherit;font-size:12.5px;height:34px;padding:0 10px;border:1px solid var(--line);border-radius:2px;
   color:var(--ink);background:var(--surface);box-sizing:border-box;
 }
-.mt-form textarea{min-height:190px;resize:vertical;line-height:1.7}
+.mt-form textarea{height:auto;min-height:120px;flex:1;padding:8px 10px;line-height:1.7;resize:vertical}
 .mt-form input:focus,.mt-form textarea:focus{outline:none;border-color:var(--brand)}
-@media (max-width:900px){.mt-body{grid-template-columns:1fr}.mt-list{border-right:none;border-bottom:1px solid var(--line);max-height:150px}}
+.mt-form input::placeholder,.mt-form textarea::placeholder{color:var(--faint)}
+.mt-form .file-pick{
+  height:34px;border:1px solid var(--line);border-radius:2px;box-sizing:border-box;
+  display:flex;align-items:center;justify-content:center;font-size:12.5px;color:var(--brand);cursor:pointer;
+}
+.mt-form .file-pick:hover{border-color:var(--brand);background:var(--brand-soft)}
+/* 「查看示例」贴在原文框右下角：它是原文框的附属动作，不该和「保存」抢同一行的注意力 */
+.mt-form-row{display:flex;justify-content:flex-end;margin-top:-6px}
+.mt-link{
+  border:0;background:none;padding:0;font:inherit;font-size:12px;color:var(--brand);cursor:pointer;
+}
+.mt-link:hover{text-decoration:underline}
+/* 1080 这一档只收窄左栏，不改成上下叠 —— 1024 的窗口里叠起来，
+   正文区只剩两三百像素高，一屏看不到一条完整事项。真叠到单栏要等 860 以下。 */
+@media (max-width:1180px){
+  .mt-body{grid-template-columns:300px minmax(0,1fr);padding:16px;gap:16px}
+}
+@media (max-width:900px){
+  .mt-body{grid-template-columns:1fr;padding:16px;gap:16px}
+  .mt-side{max-height:240px}
+  .mt-form{grid-template-columns:1fr}
+}
+@media (prefers-reduced-motion:reduce){.mt-item{transition:none}}
 /* ---------------- 督办台账 ---------------- */
 .ov-box{width:min(1160px,96vw);max-height:88vh}
 .ov-body{display:grid;grid-template-columns:284px 1fr;flex:1;min-height:0}
@@ -1964,19 +2092,66 @@ html.embedded .drawer{top:0;height:100%}
 /* ---------------- 知识库 ----------------
    左边清单、右边原文，和督办台账共用 ov-* 骨架：读的是同一种东西 ——
    一条一条带编号、带出处的记录。区别只在右边没有任何操作按钮：知识库是只读的。 */
-.kl-box{width:min(1240px,97vw);height:min(720px,86vh)}
-.kl-bar{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
-/* 搜索框用 label 包住，点放大镜也能聚焦（和会话搜索同一个手感） */
-.kl-search{
-  display:flex;align-items:center;gap:6px;flex:1;min-width:240px;padding:0 9px;
-  background:var(--surface-2);border:1px solid var(--line);border-radius:8px;cursor:text
+/* 尺寸跟其余四个面板一致，见 .modal-box 后面那条统一规则 */
+/* V4 版式（照设计稿）：顶部一条下划线页签 → 左边「共计 N 条 + 采集/上传 + 搜索 +
+   卡片清单」→ 右边一张通栏白卡（标题 / 出处行 / 字段两组 / 条目内容 / 右下角动作）。
+   面与面的明度差负责分区：内容区铺 --bg，清单卡片和详情卡是 --surface，
+   所以清单不再用描边分隔 —— 白块浮在浅底上，本身就已经分开了。 */
+.kl-box{background:var(--surface)}
+.kl-head{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  height:56px;padding:0 20px;flex:0 0 auto;background:var(--surface)
 }
-.kl-search:focus-within{border-color:var(--brand);background:var(--surface)}
-.kl-search svg{width:12px;height:12px;color:var(--faint);flex:0 0 auto}
+.kl-head h3{margin:0;font-size:14px;font-weight:700;letter-spacing:.2px;color:var(--ink)}
+/* 页签：一排下划线，不用胶囊 —— 类目有十二个，胶囊要折成两三行，把清单挤掉一截；
+   下划线一行放得下，放不下就横向滚，也更像一本目录的页边索引。 */
+.kl-tabs{
+  display:flex;align-items:stretch;gap:20px;padding:0 20px;flex:0 0 auto;
+  background:var(--surface);border-bottom:1px solid var(--line);
+  overflow-x:auto;scrollbar-width:none
+}
+.kl-tabs::-webkit-scrollbar{height:0}
+.kl-tab{
+  border:0;background:none;margin:0;padding:0 1px 10px;font-family:inherit;
+  font-size:11.5px;line-height:1.4;color:var(--muted);white-space:nowrap;cursor:pointer;
+  border-bottom:2px solid transparent;transition:color .14s,border-color .14s
+}
+.kl-tab:hover{color:var(--ink)}
+.kl-tab.on{color:var(--brand);border-bottom-color:var(--brand);font-weight:600}
+/* 左右两栏各自滚：把行高钉成 minmax(0,1fr)，右侧正文才会在自己的格子里滚，
+   而不是把弹窗撑破（隐式行高默认取内容高度）。 */
+.kl-body{
+  flex:1;min-height:0;display:grid;grid-template-columns:340px minmax(0,1fr);
+  grid-template-rows:minmax(0,1fr);gap:14px;padding:14px 16px 16px;background:var(--bg)
+}
+.kl-side{display:flex;flex-direction:column;gap:10px;min-height:0;min-width:0}
+.kl-side-hd{display:flex;align-items:center;gap:8px;padding:0 2px;flex:0 0 auto}
+.kl-total{font-size:11.5px;color:var(--muted);white-space:nowrap}
+.kl-total b{font-size:15px;font-weight:700;color:var(--ink);margin:0 3px;font-variant-numeric:tabular-nums}
+.kl-side-act{margin-left:auto;display:flex;align-items:center;gap:6px}
+/* 上传入库是这一页唯一的写入入口，用描边主色按钮；采集是运维动作，压成灰按钮 */
+.kl-upbtn{
+  font-family:inherit;font-size:11.5px;line-height:1;padding:6px 10px;border-radius:6px;cursor:pointer;
+  border:1px solid var(--brand);background:var(--surface);color:var(--brand);white-space:nowrap
+}
+.kl-upbtn:hover{background:var(--brand-soft)}
+.kl-crawl{
+  font-family:inherit;font-size:11px;line-height:1;padding:6px 9px;border-radius:6px;cursor:pointer;
+  border:1px solid var(--line);background:var(--surface);color:var(--muted);white-space:nowrap
+}
+.kl-crawl:hover{border-color:var(--brand);color:var(--brand)}
+/* 搜索框是左栏里最常用的控件，给它满宽 38 高；放大镜放右边，和设计稿一致 */
+.kl-search{
+  flex:0 0 auto;display:flex;align-items:center;gap:7px;height:34px;padding:0 10px;
+  background:var(--surface);border:1px solid var(--line);border-radius:8px;cursor:text
+}
+.kl-search:focus-within{border-color:var(--brand)}
+.kl-search svg{width:13px;height:13px;color:var(--brand);flex:0 0 auto}
 .kl-search input{
   flex:1;min-width:0;border:0;background:transparent;outline:none;
-  font:inherit;font-size:12px;color:var(--ink);padding:6px 0
+  font:inherit;font-size:12px;color:var(--ink);padding:0
 }
+.kl-search input::placeholder{color:var(--faint)}
 /* type=search 自带一个清除叉，和我们那个 ✕ 并排会长出两个，去掉原生的 */
 .kl-search input::-webkit-search-cancel-button{-webkit-appearance:none;appearance:none}
 .kl-search button{
@@ -1985,79 +2160,140 @@ html.embedded .drawer{top:0;height:100%}
 }
 .kl-search button:hover{color:var(--ink);background:var(--surface-4)}
 .kl-search button[hidden]{display:none}
-.kl-chips{display:flex;gap:5px;flex-wrap:wrap}
-.kl-count{font-size:10.5px;color:var(--faint);margin-left:auto;white-space:nowrap}
 /* 采集状态：跑的时候是进度，跑完是「上次什么时候、补了什么」。
-   放在按钮右边而不是弹窗里 —— 采集是慢动作，不需要盯着看，但得能随时瞄一眼。 */
-.kl-cnote{font-size:10.5px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:38ch}
+   平时整行不占位（hidden），只有跑着/失败/刚采完才出现一行 10.5px 小字 ——
+   这是运维信息，不该常驻在清单顶上。 */
+.kl-cnote{font-size:10.5px;line-height:1.6;color:var(--faint);padding:0 2px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kl-cnote[hidden]{display:none}
 .kl-cnote.run{color:var(--brand)}
-.kl-cnote.bad{color:#d9534f}
+.kl-cnote.bad{color:var(--danger)}
 .kl-crawl[disabled]{opacity:.55;cursor:default}
 .kl-crawl.run{color:var(--brand);border-color:var(--brand)}
 @keyframes kbspin{to{transform:rotate(360deg)}}
 .kl-crawl.run::first-letter{display:inline-block;animation:kbspin 1.6s linear infinite}
-/* 知识库的左右栏要各自滚：隐式行高默认取内容高度，不钉成 1fr 的话
-   `.kb-main{height:100%}` 量到的是内容高度，正文会一直撑到弹窗外面去。 */
-.kl-body{flex:1;min-height:0;grid-template-rows:minmax(0,1fr)}
+/* 清单：卡片之间留 10px，卡片自己是白块、无描边，靠底色差和圆角分开 */
+.kl-list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:10px;padding-right:2px}
+.kl-card{
+  flex:0 0 auto;background:var(--surface);border:1px solid transparent;border-radius:10px;
+  padding:11px 13px;cursor:pointer;transition:box-shadow .14s,border-color .14s
+}
+.kl-card:hover{box-shadow:0 3px 14px rgba(20,40,80,.09)}
+.kl-card.on{border-color:var(--brand)}
+/* 标题和类目标签同一行：标签跟在标题后面，读起来是「这是什么 · 属于哪类」，
+   比把标签顶在标题上面省一行，一屏也多看得见两条 */
+.kl-card-h{display:flex;align-items:center;gap:8px;min-width:0}
+.kl-card-h b{
+  font-size:13px;font-weight:600;color:var(--ink);line-height:1.45;min-width:0;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap
+}
+.kl-card-sub{
+  margin-top:5px;font-size:11.5px;color:var(--muted);line-height:1.5;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap
+}
+.kl-card-time{margin-top:2px;font-size:11.5px;color:var(--faint);font-variant-numeric:tabular-nums}
 /* 类型色块：四类记录在清单里要一眼分得开，否则标题全是「关于…的…」，
    看列表分不出这条是口径还是台账 */
+/* 类型色块：四类记录在清单里要一眼分得开，否则标题全是「关于…的…」，
+   看列表分不出这条是口径还是台账。
+   V4 起不再描边：改成实底小方角标签，四个语义色只留在字和浅底上 ——
+   一圈 1px 边在白色卡片上会显得比标题还重，而它只是个分类标记。 */
 .kl-kind{
-  font-size:10px;padding:1px 6px;border-radius:20px;flex:0 0 auto;
-  border:1px solid var(--line);background:var(--surface-3);color:var(--muted)
+  font-size:10px;line-height:1.6;padding:1px 6px;border-radius:4px;flex:0 0 auto;
+  background:var(--surface-3);color:var(--muted);white-space:nowrap
 }
-.kl-kind.metric{background:var(--info-bg);border-color:var(--info-line);color:var(--info)}
-.kl-kind.oversight{background:var(--warn-bg);border-color:var(--warn-line);color:var(--warn-ink)}
-.kl-kind.decision{background:var(--ok-bg);border-color:var(--ok-line);color:var(--ok)}
+.kl-kind.metric{background:var(--info-bg);color:var(--info)}
+.kl-kind.oversight{background:var(--warn-bg);color:var(--warn-ink)}
+.kl-kind.decision{background:var(--ok-bg);color:var(--ok)}
 .kl-kind.meeting{background:var(--brand-soft);color:var(--brand)}
 /* 法条不占第五个语义色：四个颜色已经分给口径/台账/议定/会议，再加一个就分不清了。
-   它靠「深色描边 + 加粗」区分 —— 法规是依据，读起来该比记录更重。 */
-.kl-kind.lawbook{background:var(--surface);border-color:var(--ink-2);color:var(--ink);font-weight:600}
-/* 采集入库的分类库（法律法规 / 制度规范 / 政策动态 / 重点领域）：中性描边的**实线**。
+   它靠「深一档的底 + 加粗」区分 —— 法规是依据，读起来该比记录更重。 */
+.kl-kind.lawbook{background:var(--surface-3);color:var(--ink);font-weight:600}
+/* 采集入库的分类库（法律法规 / 制度规范 / 政策动态 / 重点领域）：中性**实底**。
    这些是系统采集、按归类固化进库的材料，跟法条一样是「库里的东西」，不是谁随手
    传上来的杂文件。原先统一按 `.file` 画虚线，结果四个分类库看上去都像没做完的
    占位框 —— 虚线在界面语言里的意思是「临时的、可能不在了」，用在这里是错的。 */
 .kl-kind.law,.kl-kind.rule,.kl-kind.news,.kl-kind.keyarea{
-  background:var(--surface-2);border-color:var(--line-3);color:var(--muted)
+  background:var(--surface-3);color:var(--muted)
 }
 /* 只有用户自己传的杂文件才是虚线：来路不明、随时可删，视觉上就该比库里固化的
-   材料轻一档。`.file` 不再参与虚线判定 —— 新加一个归类时默认落到上面的实线，
+   材料轻一档。`.file` 不再参与虚线判定 —— 新加一个归类时默认落到上面的实底，
    忘了补 CSS 也不会画成一堆虚线框。 */
-.kl-kind.doc{background:var(--surface-2);border-style:dashed;border-color:var(--faint);color:var(--muted)}
-/* 来源分组头：两路混排在清单里，光看每条的类目色块要连读十几条才反应过来
+.kl-kind.doc{background:var(--surface-3);color:var(--muted);border:1px dashed var(--faint)}
+/* 来源分组头：两路混排在清单里，光看每条的类目标签要连读十几条才反应过来
    「上半页是系统记录、下半页才是我传的文件」。只在翻目录时出现 —— 检索结果
-   按分数排序，插组头会把「第一条最相关」这件事打乱。 */
-.kl-group{display:flex;flex-direction:column;gap:2px;padding:9px 2px 5px}
-.kl-group:first-child{padding-top:2px}
-.kl-group b{display:flex;align-items:baseline;gap:5px;font-size:11px;font-weight:500;color:var(--ink-2)}
+   按分数排序，插组头会把「第一条最相关」这件事打乱。
+   V4 起只留「组名 + 条数」一行：组名下面的解释性副标题属于说明书，不属于清单。 */
+.kl-group{display:flex;align-items:baseline;gap:6px;padding:6px 2px 0}
+.kl-group:first-child{padding-top:0}
+.kl-group b{display:flex;align-items:baseline;gap:5px;font-size:11px;font-weight:600;color:var(--ink-2)}
 .kl-group b i{font-style:normal;font-size:10px;font-weight:400;color:var(--faint)}
-.kl-group span{font-size:10px;line-height:1.5;color:var(--faint)}
-.kl-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.kl-h h4{margin:0;font-size:15px;line-height:1.45}
-/* 出处用 1px 网格拼，比一堆卡片干净：它是一张表，不是四块内容 */
-.kl-meta{
-  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;
-  background:var(--line);border:1px solid var(--line);border-radius:8px;overflow:hidden
+.kl-group span{display:none}
+/* 右侧详情卡：一整块白面，内部按「标题 / 出处行 / 字段两组 / 正文 / 动作」纵向排。
+   动作按钮用 margin-top:auto 钉在卡片右下角 —— 内容短时它落在卡底，
+   内容长时它跟着正文走，都不会浮在半空中。 */
+.kl-main{
+  background:var(--surface);border-radius:12px;padding:16px 18px 16px;
+  overflow:auto;min-width:0;min-height:0;display:flex;flex-direction:column
 }
-.kl-meta>div{background:var(--surface);padding:7px 10px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.kl-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.kl-h h4{margin:0;font-size:15px;line-height:1.45;font-weight:700;color:var(--ink)}
+/* 出处行：左边部门、右边时间，和设计稿一致。时间靠 auto 顶到行尾，
+   两边都不定宽，长部门名换行也不会把时间挤成两行。
+   竖排居中而不是基线对齐：字标是图形、没有基线，按基线排会整体上浮一截。 */
+.kl-sub{
+  display:flex;align-items:center;gap:8px;margin-top:10px;
+  font-size:11.5px;color:var(--muted);line-height:1.6
+}
+.kl-sub .kl-sub-t{margin-left:auto;font-size:11.5px;color:var(--faint);white-space:nowrap;font-variant-numeric:tabular-nums}
+/* 出处字段：两列「标签在上、值在下」，不画格子。原先的 1px 网格把四格封成一张
+   表，卡片里再套一张表，读起来像填报表；设计稿是把它们当两列文字读的。 */
+.kl-meta{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:13px 30px;margin-top:13px
+}
+.kl-meta>div{display:flex;flex-direction:column;gap:5px;min-width:0}
 .kl-meta>div.full{grid-column:1/-1}
-.kl-meta span{font-size:10px;color:var(--faint)}
-.kl-meta b{font-size:12px;font-weight:600;color:var(--ink-2);word-break:break-word}
-.kl-sec h5{margin:0 0 6px;font-size:11.5px;color:var(--muted);font-weight:600;letter-spacing:.2px}
+/* 标签统一钉成 18px 高：四格的标签文字长度不一样（「来源部门：」比「出处：」长），
+   不钉高度的话，标签行高会随字数微调，两列的值就可能差半个字对不齐。 */
+.kl-meta span{display:block;height:16px;line-height:16px;font-size:10.5px;color:var(--muted)}
+/* 「出处」那一格的标签是矢量字标，不是排出来的字：它没有基线和行高，按 span 的
+   18px 行盒排会贴着基线往下沉，和左边「来源部门：」差两三个像素。
+   所以这一格单独改成 flex 居中，字标自己 block 化 —— 两个都做，才不受行盒影响。
+   选择器要带 .kl-meta 前缀：上面那条 .kl-meta span 权重更高，光写 .kl-srclab 压不住。
+   尺寸必须跟着标签字号走，所以写 em 不写 px：这枚矢量字的墨迹把 36×15 的画布
+   填满，而中文标签的墨迹只有字号的 0.95 倍 —— 两者的「同样大」不是同一个数。
+   原先钉死 29×12（当时标签是 12px，勉强齐）；后来整块的标签被压到 10.5px，
+   别的标签瘦了一圈，只有它没跟着缩，就成了四格里最扎眼的一枚，看着像字号被调大了。
+   现在 1em 高、2.4em 宽（=36:15 的原始比例），字号怎么变它都跟着变。 */
+.kl-meta span.kl-srclab{display:flex;align-items:center;gap:4px}
+.kl-srcmark{display:block;flex:0 0 auto;width:2.4em;height:1em}
+.kl-meta b{font-size:12.5px;font-weight:600;color:var(--ink);word-break:break-word}
+.kl-sec{margin-top:16px}
+.kl-sec h5{margin:0 0 6px;font-size:11.5px;color:var(--muted);font-weight:500;letter-spacing:.2px}
 .kl-text{
-  margin:0;padding:11px 13px;border-radius:8px;border:1px solid var(--line-2);background:var(--surface-2);
+  margin:0;max-width:78ch;
   font-size:12.5px;line-height:1.95;color:var(--ink-2);white-space:pre-wrap;word-break:break-word
 }
 /* 引句用左侧竖线，不用全底色：它是被引的一段原文，不是一块提示 */
 .kl-quote{
   margin:0;padding:10px 13px;border-left:3px solid var(--brand);border-radius:0 8px 8px 0;
   background:var(--brand-soft);font-size:12.5px;line-height:1.9;color:var(--ink-2);
-  white-space:pre-wrap;word-break:break-word
+  white-space:pre-wrap;word-break:break-word;max-width:78ch
 }
+/* 详情卡右下角的动作条：知识库是只读目录，这里只有「去原处」这一类跳转，
+   所以做成一颗主色实心按钮 —— 一屏里只有这一个实心按钮，位置就不会看错。 */
+.kl-foot{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:auto;padding-top:18px}
+.kl-foot .mini{
+  background:var(--brand);border-color:var(--brand);color:#fff;
+  font-size:11.5px;padding:5px 12px;border-radius:6px
+}
+.kl-foot .mini:hover{background:var(--brand-2);border-color:var(--brand-2);color:#fff}
 /* 文档阅读视图：文件头 → 命中导航 → 章节正文。正文自己滚，头部和命中导航
    留在原处 —— 否则翻到第 5 章想换一节，还得先滚回顶上。
-   `kb-main` 才是 #kbMain 的类名（`kl-main` 从来没被用上过，别照抄）。 */
-.kb-main{height:100%;min-height:0}
-.kl-docwrap{display:flex;flex-direction:column;gap:12px;height:100%;min-height:0}
+   #kbMain 现在就是 .kl-main（白卡 + 纵向 flex），所以这里只需要把阅读视图
+   撑满整张卡：高度写 flex 而不是 100%，卡上有内边距，100% 会多算一截。 */
+.kl-docwrap{display:flex;flex-direction:column;gap:12px;flex:1;min-height:0}
 .kl-dochead{display:flex;flex-direction:column;gap:7px;flex:0 0 auto}
 .kl-docmeta{font-size:11px;color:var(--faint);line-height:1.7}
 
@@ -2143,10 +2379,16 @@ html.embedded .drawer{top:0;height:100%}
 .kl-docnav.warn{background:var(--surface-3);border-color:var(--line-2)}
 .kl-jump{display:flex;gap:8px;flex-wrap:wrap}
 .kl-mark{background:var(--warn-bg);color:inherit;border-radius:3px;padding:0 1px}
-.kl-empty{color:var(--faint);font-size:12px;text-align:center;padding:44px 16px;line-height:1.9}
+.kl-empty{color:var(--faint);font-size:12.5px;text-align:center;padding:44px 16px;line-height:1.9}
 /* 上传面板：上传文档并进知识库后才有的写入侧。和预览共用 kl-main 的纵向流，
    所以各块之间靠 .kl-sec 的间距，不另起一套卡片。 */
-.kl-up-note{font-size:11.5px;line-height:1.85;padding:9px 11px;color:var(--muted)}
+/* 上传面板的说明段：.kl-text 在 V4 里去掉了底色（详情卡里的正文就是普通段落），
+   但这一段是「支持哪些格式、多大、怎么切块」的操作说明，不是原文，所以单独给它
+   一块浅底 —— 让人一眼看出这是提示，不要当成某份文件的正文。 */
+.kl-up-note{
+  font-size:11.5px;line-height:1.85;padding:10px 12px;color:var(--muted);
+  background:var(--surface-3);border-radius:8px;max-width:none
+}
 .kl-up-act{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .kl-up-pick{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted)}
 .kl-up-pick select{
@@ -2170,16 +2412,24 @@ html.embedded .drawer{top:0;height:100%}
 .kl-up-base-txt b{font-size:12.5px;font-weight:600;color:var(--ink-2)}
 .kl-up-base-txt span{font-size:11px;color:var(--faint);word-break:break-word}
 .file-pick.off{opacity:.45;pointer-events:none}
-@media (max-width:900px){.kl-meta{grid-template-columns:1fr}.kl-up-new{grid-template-columns:1fr}}
+/* 窄屏：左右两栏改上下（清单在上、定高），字段改一列。
+   清单必须有确定高度，否则它会把详情卡顶到屏幕外面。 */
+@media (max-width:900px){
+  .kl-meta{grid-template-columns:1fr}
+  .kl-up-new{grid-template-columns:1fr}
+  .kl-body{grid-template-columns:1fr;grid-template-rows:minmax(0,42%) minmax(0,1fr);padding:12px}
+  .kl-main{padding:16px 16px 14px}
+  .kl-h h4{font-size:14px}
+}
 
 /* ---------------- AI 日程 ----------------
    V3：改为月历视图 —— 一屏看清整月安排，日期格内摆事项；
    点某天在下方看当天清单。不做假数据：14 天窗口外的日期就是空格。 */
-.cal-box{width:min(880px,96vw);max-height:90vh}
+/* 尺寸跟其余四个面板一致，见 .modal-box 后面那条统一规则 */
 /* 领导交办详情：比日程窄，内容只有一条任务和它的出处 */
 .asg-box{width:min(560px,94vw)}
 .asg-hd{display:flex;align-items:center;gap:8px;margin-bottom:10px}
-.asg-hd b{font-size:14.5px;line-height:1.4}
+.asg-hd b{font-size:15px;line-height:1.4}
 .asg-rows{display:grid;gap:6px;margin-bottom:10px}
 .asg-row{display:flex;gap:10px;font-size:12px;line-height:1.6}
 .asg-row b{flex:0 0 62px;color:var(--muted);font-weight:500}
@@ -2187,7 +2437,7 @@ html.embedded .drawer{top:0;height:100%}
 .asg-quote{font-size:12px;line-height:1.7;color:var(--ink-2);background:var(--surface-3);border-radius:8px;padding:9px 11px;margin-bottom:12px;white-space:pre-wrap}
 .asg-acts{display:flex;align-items:center;gap:10px}
 .asg-acts .hint{font-size:11px;color:var(--faint);line-height:1.5}
-.cal-body{padding:0 0 14px;overflow:auto}
+.cal-body{padding:0 0 14px;overflow:auto;flex:1;min-height:0}
 .cal-nav{display:flex;align-items:center;gap:10px;padding:10px 14px 6px}
 .cal-nav b{font-size:13.5px}
 .cal-nav-btn{
@@ -2243,9 +2493,10 @@ html.embedded .drawer{top:0;height:100%}
 /* ---------------- 材料助手 ----------------
    纸张不跟随主题：它是一张纸，不是界面。深色主题下四周桌面是深色，纸仍然白底黑字——
    否则屏幕上看到的和打印出来的会是两样东西，而材料最终是要打印/上报的。 */
-.doc-box{width:min(1200px,97vw);max-height:90vh}
-/* 审校打开时把弹窗撑宽，而不是把公文纸挤窄——用 A4 版式看窄纸会误判排版 */
-.doc-box.rv-open{width:min(1540px,98vw)}
+/* 尺寸跟其余四个面板一致，见 .modal-box 后面那条统一规则。
+   唯一的例外是「开审校」：那时要把弹窗往右撑宽，而不是把公文纸挤窄——
+   用 A4 版式看窄纸会误判排版，所以这条单列，优先级也写得比统一规则高。 */
+#docModal .modal-box.rv-open{width:min(1540px,98vw)}
 .doc-body{display:grid;grid-template-columns:252px minmax(0,1fr);flex:1;min-height:0}
 .doc-side{
   border-right:1px solid var(--line);background:var(--surface-2);padding:12px 12px 20px;
@@ -2388,7 +2639,7 @@ html.embedded .drawer{top:0;height:100%}
 .doc-review.on{display:flex}
 .rv-head{padding:9px 13px;border-bottom:1px solid var(--line);flex:0 0 auto}
 .rv-top{display:flex;align-items:center;gap:8px}
-.rv-top b{font-size:12.5px}
+.rv-top b{font-size:13px}
 .rv-top .sp{flex:1}
 .rv-score{font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
 .rv-verdict{font-size:11px;color:var(--muted);margin-top:3px;line-height:1.6}
@@ -2534,7 +2785,7 @@ html.embedded .drawer{top:0;height:100%}
 
 .cal-row{display:grid;grid-template-columns:50px 1fr;gap:10px;padding:6px 0 0}
 .cal-t{text-align:right;padding-top:7px;font-size:10px;color:var(--faint);font-variant-numeric:tabular-nums}
-.cal-t b{display:block;font-size:12px;color:var(--ink-2);font-weight:600}
+.cal-t b{display:block;font-size:11.5px;color:var(--ink-2);font-weight:600}
 .cal-card{
   border:1px solid var(--line);border-left:3px solid var(--line-3);border-radius:8px;
   padding:7px 10px 8px;background:var(--surface);
@@ -2549,7 +2800,7 @@ html.embedded .drawer{top:0;height:100%}
 .cal-card.tk-danger{border-left-color:var(--danger)}
 .cal-card.tk-muted{border-left-color:var(--faint)}
 .cal-top{display:flex;align-items:center;gap:7px}
-.cal-top b{font-size:12.5px;font-weight:600;flex:1;min-width:0;line-height:1.45}
+.cal-top b{font-size:13px;font-weight:600;flex:1;min-width:0;line-height:1.45}
 .cal-tag{font-size:10px;padding:0 6px;border-radius:20px;flex:0 0 auto;white-space:nowrap}
 .cal-tag.tk-brand{background:var(--brand-soft);color:var(--brand)}
 .cal-tag.tk-info{background:var(--info-bg);color:var(--info)}
@@ -2564,7 +2815,7 @@ html.embedded .drawer{top:0;height:100%}
 .cal-why.ai::before{content:"AI · ";color:var(--brand)}
 
 .cal-quiet{padding:12px 0 4px;font-size:11.5px;color:var(--muted)}
-.cal-empty{padding:30px 18px;text-align:center;color:var(--muted);font-size:12px;line-height:1.8}
+.cal-empty{padding:30px 18px;text-align:center;color:var(--muted);font-size:12.5px;line-height:1.8}
 .cal-refresh{
   font:inherit;font-size:10.5px;padding:2px 8px;border-radius:5px;cursor:pointer;
   border:1px solid var(--line);background:var(--surface);color:var(--muted);
@@ -2622,6 +2873,12 @@ kbd{font:inherit;font-size:10.5px;background:var(--surface-3);border:1px solid v
 :root[data-theme="dark"] .modal-box,
 :root[data-theme="dark"] .drawer{box-shadow:0 26px 72px rgba(0,0,0,.75)}
 :root[data-theme="dark"] .modal-box{border:1px solid var(--line)}
+/* 会议助手在深色下改用描边分层：浅色时白卡靠阴影浮起来，深底上阴影看不见，
+   不换成描边就会糊成一整块，分不清卡片边界。 */
+:root[data-theme="dark"] .mt-item{box-shadow:none;border:1px solid var(--line)}
+:root[data-theme="dark"] .mt-item:hover{box-shadow:none;border-color:var(--brand)}
+:root[data-theme="dark"] .mt-item.on{box-shadow:0 0 0 2px var(--brand);border-color:transparent}
+:root[data-theme="dark"] .mt-detail{box-shadow:none;border:1px solid var(--line)}
 :root[data-theme="dark"] .id-menu,
 :root[data-theme="dark"] .tool-menu{box-shadow:0 18px 46px rgba(0,0,0,.66)}
 
@@ -2639,6 +2896,7 @@ kbd{font:inherit;font-size:10.5px;background:var(--surface-3);border:1px solid v
 :root[data-theme="dark"] .acct-av,
 :root[data-theme="dark"] .mini.primary,
 :root[data-theme="dark"] .ov-chip.on,
+:root[data-theme="dark"] .kl-foot .mini,
 :root[data-theme="dark"] .ck.on{color:#0b1220}
 
 /* ---------------- 强调色 ----------------
@@ -2661,43 +2919,103 @@ kbd{font:inherit;font-size:10.5px;background:var(--surface-3);border:1px solid v
   --nav-a:#150607; --nav-b:#240a0c; --nav-c:#3a0c10;
 }
 /* ---------------- 消息提醒 ----------------
-   一个面板只回答三件事：现在要处理什么、为什么现在说、送到没送到。
-   级别只用左侧一条色条，不铺满底色 —— 八条全红等于没有重点。 */
-.nt-box{width:min(720px,95vw);max-height:88vh;display:flex;flex-direction:column}
-.nt-body{flex:1;min-height:0;overflow:auto;padding-bottom:16px}
-.nt-top{display:flex;align-items:center;gap:18px;padding:11px 18px;background:var(--surface-2);border-bottom:1px solid var(--line);flex-wrap:wrap}
-.nt-stat{display:flex;align-items:baseline;gap:5px;white-space:nowrap}
-.nt-stat b{font-size:18px;line-height:1;font-variant-numeric:tabular-nums}
-.nt-stat span{font-size:10.5px;color:var(--muted)}
-.nt-stat.hot b{color:var(--danger)}
-.nt-do{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
-.nt-next{display:flex;align-items:center;gap:6px;margin:11px 18px 0;padding:7px 10px;border-radius:8px;background:var(--info-bg);color:var(--info);font-size:11px;line-height:1.6}
-.nt-next b{font-variant-numeric:tabular-nums}
-.nt-next[hidden]{display:none}
-.nt-deliver{display:flex;align-items:center;gap:8px;margin:10px 18px 0;padding:7px 10px;border-radius:8px;background:var(--surface-3);font-size:10.5px;color:var(--muted);line-height:1.6}
-.nt-deliver.off{background:var(--warn-bg);color:var(--warn-ink)}
-.nt-deliver .go{margin-left:auto;flex:0 0 auto}
-.nt-item{display:grid;grid-template-columns:3px 1fr;gap:0;margin:9px 18px 0;border:1px solid var(--line);border-radius:9px;background:var(--surface);cursor:pointer;overflow:hidden;transition:border-color .12s,box-shadow .12s}
-.nt-item:hover{border-color:var(--brand);box-shadow:0 2px 10px rgba(13,84,200,.08)}
-.nt-item::before{content:"";background:var(--faint);border-radius:9px 0 0 9px}
-.nt-item.lv-urgent::before{background:var(--danger)}
-.nt-item.lv-high::before{background:var(--warn)}
-.nt-item.lv-normal::before{background:var(--info)}
-.nt-item.lv-low::before{background:var(--faint)}
-.nt-item.read{opacity:.6}
-.nt-main{padding:9px 12px;min-width:0}
-.nt-hd{display:flex;align-items:center;gap:6px;min-width:0}
-.nt-rule{flex:0 0 auto;font-size:9.5px;padding:1.5px 6px;border-radius:20px;background:var(--surface-3);color:var(--ink-3);white-space:nowrap}
+   面板只回答一件事：今天要我办什么。
+   版式按「一屏清单」来排：标题栏和页签固定，只有下面的卡片滚；
+   每张卡片用四行把「是什么事 / 谁办、什么时候 / 台账号、要不要外发 / 进度」
+   自上而下摆清楚 —— 一行只放一条信息，扫读时眼睛不用横着找。
+   级别不再铺左侧色条：八条全红等于没有重点，改成标题右边一枚小标签，
+   颜色只标在标签上，卡片本身保持干净。 */
+/* 尺寸跟其余四个面板一致，见 .modal-box 后面那条统一规则 */
+.nt-box{background:var(--bg)}
+.nt-body{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.nt-head{flex:0 0 auto;display:flex;align-items:center;gap:8px;height:56px;padding:0 18px 0 20px;background:var(--surface);position:relative}
+.nt-head h3{margin:0;font-size:14px;font-weight:600;color:var(--ink);letter-spacing:.2px}
+.nt-more{
+  margin-left:auto;width:28px;height:28px;border-radius:7px;color:var(--muted);
+  display:grid;place-items:center;cursor:pointer;font-size:16px;line-height:1;user-select:none;
+}
+.nt-more:hover{background:var(--surface-3);color:var(--ink)}
+.nt-more.on{background:var(--surface-3);color:var(--ink)}
+.nt-menu{
+  position:absolute;top:56px;right:14px;z-index:6;min-width:230px;padding:5px;
+  background:var(--surface);border:1px solid var(--line);border-radius:10px;
+  box-shadow:0 16px 38px rgba(16,38,74,.18);display:flex;flex-direction:column;gap:1px;
+}
+.nt-menu[hidden]{display:none}
+.nt-menu button{
+  font:inherit;font-size:12px;text-align:left;padding:8px 10px;border:0;border-radius:7px;
+  background:none;color:var(--ink-2);cursor:pointer;white-space:nowrap;
+}
+.nt-menu button:hover{background:var(--surface-3);color:var(--ink)}
+.nt-menu button:disabled{color:var(--faint);cursor:default;background:none}
+.nt-menu .sep{height:1px;margin:4px 6px;background:var(--line-2)}
+/* 菜单脚注：上一行说「这是什么」，下一行才是时间与内容 */
+.nt-menu-note{padding:7px 10px 5px;font-size:10.5px;color:var(--faint);line-height:1.7;max-width:230px}
+.nt-menu-note span{display:block}
+.nt-menu-note b{display:block;font-weight:600;color:var(--muted);font-variant-numeric:tabular-nums}
+.nt-menu-note[hidden]{display:none}
+.nt-tabs{flex:0 0 auto;display:flex;align-items:center;gap:22px;height:46px;padding:0 20px;border-bottom:1px solid var(--line);background:var(--bg)}
+.nt-tab{
+  position:relative;height:100%;display:inline-flex;align-items:center;padding:0;border:0;background:none;
+  font:inherit;font-size:13px;color:var(--ink-2);cursor:pointer;transition:color .12s;
+}
+.nt-tab:hover{color:var(--ink)}
+.nt-tab.on{color:var(--brand-2);font-weight:600}
+.nt-tab.on::after{content:"";position:absolute;left:0;right:0;bottom:0;height:2px;border-radius:2px 2px 0 0;background:var(--brand-2)}
+/* 送达状态挂在页签行右侧：每天第一眼要看见「责任单位到底收不收得到」，
+   但它是状态不是待办，所以只占一枚小圆点 + 一句白描，点一下去设置。 */
+.nt-deliver{
+  margin-left:auto;display:flex;align-items:center;gap:6px;padding:4px 9px;border-radius:20px;
+  font-size:11.5px;color:var(--muted);cursor:pointer;white-space:nowrap;
+}
+.nt-deliver::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ok);flex:0 0 auto}
+.nt-deliver.off{color:var(--warn)}
+.nt-deliver.off::before{background:var(--warn)}
+.nt-deliver:hover{background:var(--surface-3);color:var(--ink-2)}
+.nt-count{font-size:12px;color:var(--muted);white-space:nowrap;flex:0 0 auto}
+.nt-count b{font-size:13px;color:var(--ink);font-variant-numeric:tabular-nums;margin:0 2px}
+.nt-list{flex:1;min-height:0;overflow:auto;padding:16px 20px 18px;display:flex;flex-direction:column;gap:12px}
+.nt-item{
+  flex:0 0 auto;padding:14px 16px 13px;border-radius:10px;background:var(--surface);cursor:pointer;
+  box-shadow:0 1px 2px rgba(21,61,128,.04),0 10px 24px -18px rgba(21,61,128,.3);
+  transition:box-shadow .14s;
+}
+.nt-item:hover{box-shadow:0 2px 6px rgba(21,61,128,.08),0 16px 32px -16px rgba(21,61,128,.36)}
+/* 已读只是「不用再看」，不该整张卡消失：压掉底色和投影，标题降一档灰 */
+.nt-item.read{background:var(--surface-4);box-shadow:none}
+.nt-item.read .nt-title{color:var(--muted)}
+.nt-item.read .nt-rule{background:var(--surface-3);color:var(--faint)}
+.nt-hd{display:flex;align-items:center;gap:10px;min-width:0}
+.nt-title{font-size:13px;font-weight:600;color:var(--ink);line-height:1.35;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nt-rule{flex:0 0 auto;font-size:10.5px;line-height:1.4;padding:2px 7px;border-radius:5px;background:var(--surface-3);color:var(--muted);white-space:nowrap}
 .nt-rule.lv-urgent{background:var(--danger-bg);color:var(--danger)}
 .nt-rule.lv-high{background:var(--warn-bg);color:var(--warn)}
-.nt-title{font-size:12.5px;font-weight:700;color:var(--ink);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.nt-text{font-size:11.5px;color:var(--ink-2);margin-top:4px;line-height:1.65}
-.nt-why{font-size:10.5px;color:var(--muted);margin-top:3px;line-height:1.6}
-.nt-foot{display:flex;align-items:center;gap:7px;margin-top:6px;font-size:10px;color:var(--faint);flex-wrap:wrap}
-.nt-dot{width:5px;height:5px;border-radius:50%;background:transparent;border:1px solid var(--faint);display:inline-block}
-.nt-dot.on{background:var(--brand);border-color:var(--brand)}
-.nt-sep{color:var(--line)}
-.nt-empty{padding:34px 18px;text-align:center;color:var(--muted);font-size:12px;line-height:1.9}
+.nt-rule.lv-normal{background:var(--info-bg);color:var(--info)}
+.nt-text{font-size:12.5px;color:var(--muted);margin-top:6px;line-height:1.6}
+.nt-meta{display:flex;align-items:center;gap:14px;margin-top:5px;font-size:11.5px;color:var(--ink-2);line-height:1.55;flex-wrap:wrap}
+.nt-foot{display:flex;align-items:center;gap:10px;margin-top:7px;flex-wrap:wrap}
+.nt-prog{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--ink-2)}
+/* 轨道用 --line 而不是 --surface-3：白卡上那点灰几乎看不见，0% 时只剩一根
+   若有若无的线，像是排版漏了一块。轨道要「占住位置但不抢戏」。 */
+.nt-bar{flex:0 0 auto;width:150px;height:6px;border-radius:3px;background:var(--line);overflow:hidden}
+.nt-bar i{display:block;height:100%;border-radius:4px;background:var(--hr-blue)}
+.nt-pct{font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.nt-at{margin-left:auto;font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.nt-empty{padding:56px 20px;text-align:center;color:var(--muted);font-size:12.5px;line-height:2}
+@media (max-width:760px){
+  .nt-head{height:50px;padding:0 12px 0 14px}
+  .nt-head h3{font-size:14px}
+  .nt-tabs{gap:14px;padding:0 14px;height:42px}
+  .nt-tab{font-size:12px}
+  .nt-deliver{display:none}      /* 窄屏先让位给页签：状态还能从「更多」里进设置看 */
+  .nt-list{padding:12px 10px 14px;gap:8px}
+  .nt-item{padding:12px 12px 11px}
+  .nt-title{font-size:13px}
+  .nt-text,.nt-meta{font-size:11.5px}
+  .nt-prog{font-size:11px}
+  .nt-bar{width:90px}
+  .nt-at{font-size:11px}
+}
 .nt-chan{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line-2)}
 .nt-chan .nm{font-weight:600;font-size:11px;flex:0 0 88px}
 .nt-chan .st{font-size:10.5px;color:var(--muted);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -3647,25 +3965,12 @@ html.ask-fold .ask-rail{display:flex}
   </div>
 </div>
 
-<div class="modal" id="wmCfgModal">
-  <div class="modal-box wm-box">
-    <div class="modal-head">
-      <div>
-        <h3>腾讯会议配置</h3>
-        <p>凭证只放本机 config/wemeet.json。这里没有写配置的入口 —— 能打开页面就能改企业会议账号，比没有这个功能更糟。</p>
-      </div>
-      <span class="modal-x" id="wmCfgClose">✕</span>
-    </div>
-    <div class="modal-body" id="wmCfgBody"></div>
-  </div>
-</div>
-
 <div class="modal" id="wmToolModal">
   <div class="modal-box wm-box">
     <div class="modal-head">
       <div>
         <h3>腾讯会议</h3>
-        <p>订会、取纪要、查会都在这里。结果不会自动写进台账，要你点一下才算。</p>
+        <p id="wmToolNote">订会、取纪要、查会都在这里。结果不会自动写进台账，要你点一下才算。</p>
       </div>
       <span class="modal-x" id="wmToolClose">✕</span>
     </div>
@@ -3714,32 +4019,36 @@ html.ask-fold .ask-rail{display:flex}
 
 <div class="modal" id="ntModal">
   <div class="modal-box nt-box">
-    <div class="modal-head">
-      <div>
-        <h3>消息提醒</h3>
-        <p class="head-note-off">提醒不产生新事实：每条都能点回台账、会议记录或指标口径。同一件事每天只提醒一次，第二天没办会再出现。</p>
-      </div>
+    <div class="nt-head">
+      <h3 title="提醒不产生新事实：每条都能点回台账、会议记录或指标口径。同一件事每天只提醒一次，第二天没办会再出现。">消息提醒</h3>
+      <span class="nt-more" id="ntMore" role="button" tabindex="0" title="更多操作">⋯</span>
       <span class="modal-x" id="ntClose">✕</span>
+      <!-- 三个按钮原来铺在面板顶上，占了第一屏最贵的一行；现在收进「更多」。
+           它们都是一次性动作（授权 / 全标已读 / 手动外发），不是每天都要点的。 -->
+      <div class="nt-menu" id="ntMenu" hidden>
+        <button id="ntDesktop">开启桌面通知</button>
+        <button id="ntReadAll">全部标已读</button>
+        <button id="ntDispatch" title="不用等自动发送：点了就现在把「紧急」和「重要」的提醒发到群和邮箱。同一批内容不会重复发，静默时段和每日上限照旧生效。">立即发送提醒</button>
+        <span class="sep"></span>
+        <button id="ntGoSet">提醒送达设置</button>
+        <!-- 「下一次什么时候还会提醒」是说明不是动作：放进菜单当脚注，
+             既不占清单的位置，也不会在矮屏幕上和滚动中的卡片打架。 -->
+        <div class="nt-menu-note" id="ntNext" hidden></div>
+      </div>
     </div>
     <div class="nt-body">
-      <div class="nt-top">
-        <div class="nt-stat hot"><b id="ntUrgent">0</b><span>需要立刻处理</span></div>
-        <div class="nt-stat"><b id="ntTotal">0</b><span>今日提醒</span></div>
-        <div class="nt-stat"><b id="ntUnread">0</b><span>未读</span></div>
-        <div class="nt-do">
-          <button class="mini" id="ntDesktop">开启桌面通知</button>
-          <button class="mini" id="ntReadAll">全部标已读</button>
-          <button class="mini" id="ntDispatch" title="不用等自动发送：点了就现在把「紧急」和「重要」的提醒发到群和邮箱。同一批内容不会重复发，静默时段和每日上限照旧生效。">立即发送提醒</button>
-        </div>
+      <div class="nt-tabs">
+        <button class="nt-tab on" data-nttab="all" title="今天收到的全部提醒">全部</button>
+        <button class="nt-tab" data-nttab="today" title="今天要动的事：需要立刻处理 + 今天要跟进">今日提醒</button>
+        <button class="nt-tab" data-nttab="urgent" title="逾期、今日到期这类已经出事的事">需立即处理</button>
+        <button class="nt-tab" data-nttab="read" title="看过的提醒，仍然可以点回台账">已读</button>
+        <button class="nt-tab" data-nttab="unread" title="还没点开的提醒">未读</button>
+        <!-- 送达状态必须留在第一屏：写着「只在本机」却找不到修的地方，
+             就是一直配不上的根本原因。点一下直接落到「设置 → 提醒与送达」。 -->
+        <span class="nt-deliver" id="ntDeliver"></span>
+        <span class="nt-count">共计 <b id="ntTotal">0</b> 条</span>
       </div>
-      <!-- 规则表和送达配置都搬去「设置 → 提醒与送达」了。
-           面板只留待办 + 一行送达状态：这里每天要看的是「今天要我办什么」，
-           不是「系统按什么规则提醒」；而配置改一次影响所有人，属于设置那一类。
-           但状态必须留在面板上、而且要在第一屏 —— 写着「只在本机」却找不到
-           修的地方，就是一直配不上的根本原因。 -->
-      <div class="nt-deliver" id="ntDeliver"></div>
-      <div class="nt-next" id="ntNext" hidden></div>
-      <div id="ntList"></div>
+      <div class="nt-list" id="ntList"></div>
     </div>
   </div>
 </div>
@@ -3806,16 +4115,16 @@ html.ask-fold .ask-rail{display:flex}
 <div class="modal" id="meetModal">
   <div class="modal-box mt-box">
     <div class="modal-head">
-      <div>
-        <h3>会议助手</h3>
-        <p class="head-note-off">会议记录 → 议定事项 → 督办台账。每条事项必须能对上原文引文、且数字都能在原文里找到，才允许落库；落库前仍需人工勾选。</p>
-      </div>
+      <h3>会议助手</h3>
       <span class="modal-x" id="mtClose">✕</span>
     </div>
     <div class="mt-body">
-      <aside class="mt-list">
-        <button class="mini mt-new" id="mtNew">＋ 新建会议</button>
-        <div id="mtList"></div>
+      <aside class="mt-side">
+        <!-- 加号用 svg 而不是「＋」：全宽号字在 14px 下偏上，和「新建会议」的基线对不齐 -->
+        <button class="mt-new" id="mtNew">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建会议
+        </button>
+        <div class="mt-list" id="mtList"></div>
       </aside>
       <section class="mt-detail" id="mtDetail"></section>
     </div>
@@ -3896,41 +4205,45 @@ html.ask-fold .ask-rail{display:flex}
      搜到了点开看原文，出处、编号、部门都在，能点回台账或会议。 -->
 <div class="modal" id="kbModal">
   <div class="modal-box kl-box">
-    <div class="modal-head">
-      <div>
-        <h3>知识库</h3>
-        <p class="head-note-off">两个来源放在一处：系统自己产出的记录（指标口径、督办事项、会议记录与议定），以及上传的政策文件、报告。全部是原文，检索不经过模型；每条都带出处，能点回台账、会议或原文件。</p>
-      </div>
-      <span class="modal-x" id="kbClose">✕</span>
+    <!-- 头部只留标题和关闭。原先这里压着一整段「两个来源放在一处」的说明，
+         它讲的是分类体系，而分类已经由下面那排页签说清楚了；留在最上面只会
+         把第一眼要看的条目往下推。 -->
+    <div class="kl-head">
+      <h3>知识库</h3>
+      <span class="modal-x" id="kbClose" title="关闭">✕</span>
     </div>
-    <div class="kl-bar">
-      <div class="kl-search" id="kbSearch">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-3.6-3.6"/></svg>
-        <input id="kbQ" type="search" placeholder="搜条目：事项名称、单位、指标别名、台账编号、文件内容…" autocomplete="off">
-        <button id="kbQClear" type="button" hidden title="清空">✕</button>
-      </div>
-      <div class="kl-chips" id="kbChips"></div>
-      <!-- 上传入口就在知识库里：上传、建库、删库都在这页完成，不再另开一个
-           「上传文档」弹窗。两个入口是上一版留下的问题 —— 用户只认「库」这一个
-           概念，另一个入口只会让人以为库就这些。
-           按钮写「上传入库」而不是「上传文档」：动作词和清单里的类目同名，
-           归宿则明说是入库。和输入框那个「附材料 可追问」正好是一对 ——
-           两个入口都收文件，差别只在活多久、在哪儿能翻到：「可追问」是只在
-           这个会话里能追下去，「入库」是切块建索引、以后每次问答都能召回。
-           措辞必须把这个差别说明白，否则用户在错的地方找文件。 -->
-      <button class="mini kl-upbtn" id="kbUpload" title="把政策文件、报告存进知识库：原件落盘、切块建索引，以后每次问答都能召回原文片段">＋ 上传入库</button>
-      <!-- 采集入口放在库里，不藏在定时任务里：这是知识库自己的运维动作，
-           用户看到清单少了什么，第一反应就是在这里补，而不是去翻计划任务。
-           跑起来要两三分钟，所以按钮只管「起」，进度用旁边那行字说。 -->
-      <button class="mini kl-crawl" id="kbCrawl" title="扫一遍溧阳、常州两站的政策文件栏目，把新的文件抓回来入库；已有条目不重抓">⟳ 采集更新</button>
-      <span class="kl-cnote" id="kbCNote"></span>
-      <span class="kl-count" id="kbCount"></span>
-    </div>
-    <div class="ov-body kl-body">
-      <aside class="ov-side">
-        <div class="ov-list" id="kbList"></div>
+    <!-- 类目做成下划线页签而不是胶囊 chips：类目有十二个，胶囊会折成两三行，
+         把清单挤掉一截；页签一行排开、放不下就横向滚，也更像一本目录。 -->
+    <div class="kl-tabs" id="kbChips" role="tablist"></div>
+    <div class="kl-body">
+      <aside class="kl-side">
+        <div class="kl-side-hd">
+          <span class="kl-total" id="kbTotal">共计 <b>0</b> 条</span>
+          <div class="kl-side-act">
+            <!-- 采集入口放在库里，不藏在定时任务里：这是知识库自己的运维动作，
+                 用户看到清单少了什么，第一反应就是在这里补，而不是去翻计划任务。
+                 跑起来要两三分钟，所以按钮只管「起」，进度用下面那行小字说。 -->
+            <button type="button" class="kl-crawl" id="kbCrawl" title="扫一遍溧阳、常州两站的政策文件栏目，把新的文件抓回来入库；已有条目不重抓">⟳ 采集</button>
+            <!-- 上传入口就在知识库里：上传、建库、删库都在这页完成，不再另开一个
+                 「上传文档」弹窗。两个入口是上一版留下的问题 —— 用户只认「库」这一个
+                 概念，另一个入口只会让人以为库就这些。
+                 按钮写「上传入库」而不是「上传文档」：动作词和清单里的类目同名，
+                 归宿则明说是入库。和输入框那个「附材料 可追问」正好是一对 ——
+                 两个入口都收文件，差别只在活多久、在哪儿能翻到：「可追问」是只在
+                 这个会话里能追下去，「入库」是切块建索引、以后每次问答都能召回。
+                 措辞必须把这个差别说明白，否则用户在错的地方找文件。 -->
+            <button type="button" class="kl-upbtn" id="kbUpload" title="把政策文件、报告存进知识库：原件落盘、切块建索引，以后每次问答都能召回原文片段">＋ 上传入库</button>
+          </div>
+        </div>
+        <span class="kl-cnote" id="kbCNote" hidden></span>
+        <div class="kl-search" id="kbSearch">
+          <input id="kbQ" type="search" placeholder="请输入关键词" autocomplete="off">
+          <button id="kbQClear" type="button" hidden title="清空">✕</button>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-3.6-3.6"/></svg>
+        </div>
+        <div class="kl-list" id="kbList"></div>
       </aside>
-      <section class="ov-main kb-main" id="kbMain"></section>
+      <section class="kl-main" id="kbMain"></section>
     </div>
   </div>
 </div>
@@ -7900,8 +8213,8 @@ function renderKbUpload() {
 
   $("#kbMain").innerHTML = `
     <div class="kl-h">
-      <span class="kl-kind doc file">上传文档</span>
       <h4>上传政策文件、报告</h4>
+      <span class="kl-kind doc file">上传文档</span>
     </div>
     <div class="kl-sec">
       <p class="kl-text kl-up-note">支持 PDF / Word / Excel / md / txt / csv 等，单文件不超过 9MB。文件按段切块建索引，问答时召回的是原文片段、带文件名出处。PDF 另外保留页面图，检索命中直接翻到那一页；没有文字层的扫描件能翻页看，但搜不到内容。</p>
@@ -9833,16 +10146,27 @@ let MT = { list: [], stats: {}, units: [], model_ready: false, current: null, se
    节奏一律不由前端判断。哪条该提醒、隔多久再提醒，全在 core/notify.py 的 RULES 里 ——
    两边各写一份，就会出现「面板说今天只提醒一次、系统弹了三次」，用户只会把通知关掉。
    另外站内信按人算（各看各的），外发按单位算（全局一次），所以 `delivery` 由后端给，前端不自己推。 */
-const NT = { data: null, timer: null };
+const NT = { data: null, timer: null, tab: "all" };
 const NT_POPPED = "ocgov.nt.popped";
 const NT_REF = { oversight: "台账", meeting: "会议记录", metric: "指标口径", period: "统计期次" };
+/* 页签只筛已经取回来的那批，不再请求一次：同一个 /api/notify 结果换五种看法，
+   后端不需要知道用户在哪个页签上。 */
+const NT_TABS = ["all", "today", "urgent", "read", "unread"];
 
 function openNtModal() {
   $("#ntModal").classList.add("on");
   if (!NT.data) $("#ntList").innerHTML = `<div class="nt-empty">正在读取提醒…</div>`;
   loadNotify({ silent: true });
 }
-function closeNtModal() { $("#ntModal").classList.remove("on"); }
+function closeNtModal() {
+  $("#ntModal").classList.remove("on");
+  // 菜单是浮层，跟着面板一起收起：下次打开还挂着上一次的菜单会像是卡住了
+  const m = $("#ntMenu");
+  if (m && !m.hidden) {
+    m.hidden = true;
+    $("#ntMore").classList.remove("on");
+  }
+}
 
 function ntSeen() {
   try {
@@ -9916,23 +10240,43 @@ function ntDelivery(n, ch) {
 function ntItem(n) {
   const ch = NT.data ? NT.data.channels : {};
   const refName = NT_REF[n.ref.type] || "来源";
-  const refId = n.ref.type === "oversight" ? ` ${esc(n.ref.id)}` : "";
-  return `<div class="nt-item lv-${esc(n.level)} ${n.read ? "read" : ""}" data-ntid="${esc(n.id)}">
-    <div class="nt-main">
-      <div class="nt-hd">
-        <span class="nt-rule lv-${esc(n.level)}">${esc(n.rule_label)}</span>
-        <span class="nt-title">${esc(n.title)}</span>
-      </div>
-      <div class="nt-text">${esc(n.body)}</div>
-      <div class="nt-why">${esc(n.why)}</div>
-      <div class="nt-foot">
-        <span class="nt-dot ${n.read ? "" : "on"}"></span><span>${n.read ? "已读" : "未读"}</span>
-        <span class="nt-sep">·</span><span>${esc(n.at || "—")}</span>
-        <span class="nt-sep">·</span><span>${ntDelivery(n, ch)}</span>
-        <span class="nt-sep">·</span><span>${refName}${refId}</span>
-      </div>
+  const refId = n.ref.id ? `: ${esc(n.ref.id)}` : "";
+  // 进度只有台账类提醒带（core/notify.py 的 extra.progress）。没有就不画空槽：
+  // 会议、指标、期次本来就没有「办到几成」这回事，留一条空进度条反而是假信息。
+  const p = (n.extra || {}).progress;
+  const pct = typeof p === "number" ? Math.max(0, Math.min(100, p)) : null;
+  // 正文里本来就带一句「· 进度 80%」。卡片上进度已经单独占一行、还有一根进度条，
+  // 同一句话留两遍只是让第二行变长；带进度条的卡片就把尾巴剪掉，没有条的（会议、
+  // 指标）原样保留 —— 只剪这一段，别的一律不动，正文不能因为排版被改写。
+  const bodyText = pct === null ? n.body : String(n.body).replace(/[，,、·]?\s*(?:当前)?进度\s*\d+%\s*$/, "");
+  return `<div class="nt-item lv-${esc(n.level)}${n.read ? " read" : ""}" data-ntid="${esc(n.id)}">
+    <div class="nt-hd">
+      <span class="nt-title">${esc(n.title)}</span>
+      <span class="nt-rule lv-${esc(n.level)}">${esc(n.rule_label)}</span>
+    </div>
+    <div class="nt-text">${esc(bodyText)}</div>
+    <div class="nt-meta">
+      <span>${refName}${refId}</span>
+      <span>${ntDelivery(n, ch)}</span>
+    </div>
+    <div class="nt-foot">
+      ${pct === null ? "" : `<div class="nt-prog"><span>当前进度：</span><span class="nt-bar"><i style="width:${pct}%"></i></span><span class="nt-pct">${pct}%</span></div>`}
+      <span class="nt-at">${esc(n.at || "—")}</span>
     </div>
   </div>`;
+}
+
+/* 页签口径：
+   - 今日提醒 = 今天要动的事（urgent + high）。normal / low 只进面板留痕，
+     不催人，「今天要办什么」这件事不该被它们稀释；
+   - 需立即处理 = urgent，是上一档里已经出事的那些（逾期、今日到期）。 */
+function ntFilter(notes) {
+  const t = NT.tab;
+  if (t === "read") return notes.filter((n) => n.read);
+  if (t === "unread") return notes.filter((n) => !n.read);
+  if (t === "urgent") return notes.filter((n) => n.level === "urgent");
+  if (t === "today") return notes.filter((n) => n.level === "urgent" || n.level === "high");
+  return notes;
 }
 
 /* 通道配置表单。密钥（webhook 地址、SMTP 授权码）永远不回显真值，输入框留空
@@ -10123,40 +10467,52 @@ async function saveNotifyCfg(btn) {
 function ntRender() {
   const d = NT.data;
   if (!d) return;
-  $("#ntUrgent").textContent = d.urgent;
-  $("#ntTotal").textContent = d.total;
-  $("#ntUnread").textContent = d.unread;
+  const notes = d.notes || [];
+  const list = ntFilter(notes);
+  $("#ntTotal").textContent = list.length;
+  document.querySelectorAll(".nt-tab").forEach((el) => {
+    el.classList.toggle("on", el.dataset.nttab === NT.tab);
+  });
+
+  // 60 秒轮询会重画整张表：先把滚动位置记下来，否则正在看第七条，
+  // 一分钟后就跳回第一条 —— 那是「刷新」而不是「提醒」。
+  const box = $("#ntList");
+  const keep = box.scrollTop;
+  box.innerHTML = list.length
+    ? list.map(ntItem).join("")
+    : `<div class="nt-empty">${notes.length
+        ? `这个筛选下没有提醒。<br>切到「全部」看今天的 ${notes.length} 条。`
+        : "今天没有需要提醒的事。<br>台账时限、会议时间、指标披露日都会自动变成提醒 —— 不用手工加。"}</div>`;
+  box.scrollTop = keep;
 
   const nx = $("#ntNext");
   if (d.next) {
     nx.hidden = false;
-    nx.innerHTML = `<b>${esc(d.next.at)}</b>　下一次主动提醒：${esc(d.next.label)}`;
+    // 下一年才轮到的提醒不会出现在这里，年份是废话；留「12-02 08:30」这一行更短，
+    // 在 230px 的浮层里正好一行放得下，不会把最后两个字挤到第二行。
+    const at = String(d.next.at || "").replace(/^\d{4}-/, "");
+    nx.innerHTML = `<span>下一次主动提醒</span><b>${esc(at)} · ${esc(d.next.label)}</b>`;
   } else {
     nx.hidden = true;
   }
 
-  $("#ntList").innerHTML = d.notes.length
-    ? d.notes.map(ntItem).join("")
-    : `<div class="nt-empty">今天没有需要提醒的事。<br>台账时限、会议时间、指标披露日都会自动变成提醒 —— 不用手工加。</div>`;
-
   const c = d.channels;
   const desktop = "Notification" in window && Notification.permission === "granted";
   // 面板上只回答一件与送达有关的事：「责任单位到底收不收得到」。
-  // 具体走哪条通道、怎么配，都在设置里 —— 但这句话必须留在这儿，
-  // 否则「只在本机」是一句没有出口的提示。
+  // 具体走哪条通道、怎么配，都在设置里 —— 但这句话必须留在这儿。
   const out = [
     c.webhook.configured ? "群机器人" : "",
     c.smtp.configured ? "邮件" : "",
   ].filter(Boolean);
   const dv = $("#ntDeliver");
-  dv.classList.toggle("off", c.mode !== "external");
-  dv.innerHTML = `
-    <span>${c.mode === "external"
-      ? `已接通：紧急和重要的提醒会发到${esc(out.join("、") || "外部通道")}`
-      : "提醒还留在本机：责任单位收不到，要市领导在设置里填群机器人或邮箱"}</span>
-    <button class="mini go" id="ntGoSet">去设置</button>`;
-  // 配置不在这儿做，但入口得在这儿：点一下直接落到「设置 → 提醒与送达」。
-  $("#ntGoSet").onclick = () => { closeNtModal(); openSettings("notify"); };
+  const external = c.mode === "external";
+  dv.classList.toggle("off", !external);
+  dv.textContent = external
+    ? `已接通 ${out.join("、") || "外部通道"}`
+    : "只在本机 · 责任单位收不到";
+  dv.title = external
+    ? `紧急和重要的提醒会发到${out.join("、") || "外部通道"}。点这里改送达设置`
+    : "提醒还留在本机：责任单位收不到，要市领导在设置里填群机器人或邮箱。点这里去设置";
 
   const btn = $("#ntDesktop");
   btn.textContent = desktop ? "桌面通知已开启" : "开启桌面通知";
@@ -10219,6 +10575,30 @@ function ntCopyText(text) {
 $("#ntClose").onclick = closeNtModal;
 $("#ntModal").onclick = (e) => { if (e.target.id === "ntModal") closeNtModal(); };
 
+/* 页签切换只改 NT.tab 再重画，不重新请求：数据是同一批，换的是看法。 */
+$(".nt-tabs").onclick = (e) => {
+  const tab = e.target.closest("[data-nttab]");
+  if (!tab || !NT.data) return;
+  NT.tab = NT_TABS.includes(tab.dataset.nttab) ? tab.dataset.nttab : "all";
+  ntRender();
+};
+
+/* 「更多」菜单：桌面通知授权、全标已读、手动外发都是低频动作，
+   摊在面板顶上会挤掉第一屏；点外面或按 Esc 就收起来。 */
+const ntMenuOpen = (on) => {
+  $("#ntMenu").hidden = !on;
+  $("#ntMore").classList.toggle("on", on);
+};
+$("#ntMore").onclick = (e) => { e.stopPropagation(); ntMenuOpen($("#ntMenu").hidden); };
+document.addEventListener("click", (e) => {
+  if ($("#ntMenu").hidden) return;
+  if (!e.target.closest("#ntMenu") && !e.target.closest("#ntMore")) ntMenuOpen(false);
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#ntMenu").hidden) ntMenuOpen(false); });
+
+$("#ntDeliver").onclick = () => { closeNtModal(); openSettings("notify"); };
+$("#ntGoSet").onclick = () => { closeNtModal(); openSettings("notify"); };
+
 $("#ntList").onclick = (e) => {
   const row = e.target.closest("[data-ntid]");
   if (!row || !NT.data) return;
@@ -10227,11 +10607,13 @@ $("#ntList").onclick = (e) => {
 };
 
 $("#ntReadAll").onclick = async () => {
+  ntMenuOpen(false);
   if (!NT.data || !NT.data.unread) return toast("没有未读提醒");
   if (await ntRead(null, true)) toast("已全部标为已读");
 };
 
 $("#ntDispatch").onclick = async () => {
+  ntMenuOpen(false);
   const btn = $("#ntDispatch");
   if (btn.disabled) return;
   btn.disabled = true;
@@ -10257,6 +10639,7 @@ $("#ntDispatch").onclick = async () => {
 };
 
 $("#ntDesktop").onclick = async () => {
+  ntMenuOpen(false);
   if (!("Notification" in window)) return toast("这个浏览器不支持桌面通知，换 Chrome / Edge 试试");
   if (Notification.permission === "granted") return toast("桌面通知已经开着");
   const p = await Notification.requestPermission();
@@ -10363,7 +10746,7 @@ function dcRenderSide() {
   } else if (DC.tab === "minutes") {
     const meeting = o.meetings.length
       ? `<select class="dc-sel" id="dcMeet">${o.meetings.map((m) => `<option value="${esc(m.id)}" ${m.id === c.meeting_id ? "selected" : ""}>${esc(m.title)}（${esc(m.held_at || "时间待定")}）</option>`).join("")}</select>`
-      : `<div class="dc-tip">还没有会议记录。可以先到「会议助手」新建一场会。</div>`;
+      : `<div class="dc-tip">还没有会议记录。先到「会议助手」新建一场会，或给已经开过的会点「会议落实」补录纪要。</div>`;
     form = `
       <div><div class="dc-lab"><b>会议主题</b><span>以一场会为单位汇总落实情况</span></div>${meeting}</div>
       <div><div class="dc-lab"><b>会议材料上传</b><span>纯文本 · .txt / .md</span></div>
@@ -11732,9 +12115,12 @@ function applyBrief() {
   });
 }
 
+/* 面板里的占位文案统一走这里：它得自带 .mt-scroll，否则文字会贴到面板顶边 */
+const mtPlaceholder = (text) => `<div class="mt-scroll"><div class="mt-empty">${esc(text)}</div></div>`;
+
 function openMeetModal(mid) {
   $("#meetModal").classList.add("on");
-  $("#mtDetail").innerHTML = `<div class="mt-empty">正在加载…</div>`;
+  $("#mtDetail").innerHTML = mtPlaceholder("正在加载…");
   refreshMeetList().then(() => {
     // 从日程点进来的会带上具体会议 id；其余情况打开「最近一次」，省一步点击。
     if (!MT.list.length) return newMeetingForm();
@@ -11757,22 +12143,33 @@ async function refreshMeetList() {
     return;
   }
   $("#mtList").innerHTML = MT.list.length
-    ? MT.list.map((m) => `
-      <div class="mt-item ${m.id === MT.current ? "on" : ""}" data-mt="${esc(m.id)}">
-        <b>${esc(m.title)}${m.kind === "plan" ? ` <em class="mt-plan">待召开</em>` : ""}${m.online && m.online.meeting_code ? ` <em class="mt-plan" title="已绑定腾讯会议">线上</em>` : ""}</b>
-        <span>${esc(m.held_at || "—")}${m.place ? ` · ${esc(m.place)}` : ""}</span>
-        <span>${m.kind === "plan"
-          ? `参会 ${(m.attendees || []).length} 家 · 还没开，没有议定事项`
-          : `${m.item_count} 条事项 · ${m.committed_count} 条已落督办${m.needs_review_count ? ` · <b style="color:var(--warn)">${m.needs_review_count} 待核实</b>` : ""}`}</span>
-      </div>`).join("")
-    : `<div class="mt-empty" style="padding:18px 6px">还没有会议记录</div>`;
+    ? MT.list.map((m) => {
+      // 标签只留「这场会处在什么阶段」这一件事：待召开 / 已解析 / 线上。
+      // 把「参会 4 家」也做成标签，一屏五行全是方块，反而看不出哪张卡还没开。
+      const tags = [
+        m.kind === "plan" ? `<em class="mt-badge">待召开</em>` : "",
+        m.online && m.online.meeting_code ? `<em class="mt-badge plain" title="已绑定腾讯会议">线上</em>` : "",
+      ].join("");
+      const sub = m.kind === "plan"
+        ? `参会 ${(m.attendees || []).length} 家、无议定事项`
+        : `${m.item_count} 条事项、${m.committed_count} 条已落督办`;
+      const review = m.needs_review_count
+        ? ` · <b style="color:var(--warn);font-weight:600">${m.needs_review_count} 条待核实</b>`
+        : "";
+      return `<div class="mt-item ${m.id === MT.current ? "on" : ""}" data-mt="${esc(m.id)}">
+        <div class="mt-item-top"><b>${esc(m.title)}</b>${tags}</div>
+        <div class="mt-item-sub">${sub}${review}</div>
+        <div class="mt-item-time">${esc(m.held_at || "时间待定")}${m.place ? ` · ${esc(m.place)}` : ""}</div>
+      </div>`;
+    }).join("")
+    : `<div class="mt-empty">还没有会议记录</div>`;
 }
 
 async function selectMeeting(id) {
   MT.current = id;
   MT.sel = new Set();
   await refreshMeetList();
-  $("#mtDetail").innerHTML = `<div class="mt-empty">读取中…</div>`;
+  $("#mtDetail").innerHTML = mtPlaceholder("读取中…");
   try {
     const d = await (await fetch("/api/meetings/" + encodeURIComponent(id))).json();
     if (!d.ok) throw new Error(d.error || "读取失败");
@@ -11780,7 +12177,7 @@ async function selectMeeting(id) {
     MT.notices = d.notices || [];
     renderMeetDetail(d.meeting);
   } catch (e) {
-    $("#mtDetail").innerHTML = `<div class="mt-empty">读取失败：${esc(e.message)}</div>`;
+    $("#mtDetail").innerHTML = mtPlaceholder("读取失败：" + e.message);
   }
 }
 
@@ -11834,11 +12231,15 @@ function renderMeetDetail(m) {
   // 而「待召开」和「待解析」是两件完全不同的事，不能混成一个"草稿"。
   const STATUS_CN = { planned: "待召开", draft: "待解析", parsed: "已解析", committed: "已交办" };
   const planned = m.kind === "plan";
+  // 有没有原文，而不是「是不是计划会」：补录口子只认「原文还空着」，
+  // 所以计划会和任何一场没有正文的记录都走同一个入口，不必分两套判断。
+  const hasText = !!(m.text || "").trim();
   const where = [m.held_at || "—", m.place ? esc(m.place) : "", m.host ? `主持 ${esc(m.host)}` : "",
     (m.attendees || []).length ? `参会 ${esc(m.attendees.join("、"))}` : ""].filter(Boolean).join(" · ");
 
-  /* 腾讯会议：配好了才给按钮，没配就把「缺哪项」写在旁边。
-     按钮点了必然失败（503）比按钮不存在更糟 —— 用户会以为系统坏了。 */
+  /* 腾讯会议：按钮常在，配没配好都点得进去。没配就把「缺哪项」写在旁边，
+     面板里直接是配置说明 —— 按钮点了必然失败（503）比按钮不存在更糟，
+     而「按钮在哪」每次都要先配好才有，等于让第一次用的人自己找门。 */
   const wm = m.online || {};
   const wmReady = !!(MT.wemeet && MT.wemeet.ready);
   const wmHas = !!wm.meeting_id;
@@ -11846,12 +12247,13 @@ function renderMeetDetail(m) {
   const wmLine = (wm.meeting_code || wm.join_url)
     ? `<p class="mt-meta mt-wm">腾讯会议 ${esc(wm.meeting_code || "—")}${wm.join_url ? ` · <a href="${esc(wm.join_url)}" target="_blank" rel="noopener">入会链接</a>` : ""}${wm.password ? ` · 密码 ${esc(wm.password)}` : ""}</p>`
     : "";
-  // 一个入口：工具面板。开会、查会、拿纪要都是面板里的工具，
+  // 一个入口：工具面板。开会、查会、拿纪要、以及**配置**都在面板里，
   // 不再为每个动作单开一个按钮 —— 动作有哪些由服务端说了算。
-  const wmButtons = wmReady ? `<button class="mini" id="mtWmOpen">腾讯会议</button>` : "";
+  // 按钮常在：没配好时点进去就是配置说明，不再在详情里另挂一个「腾讯会议配置」链接。
+  const wmButtons = `<button class="mini" id="mtWmOpen">腾讯会议</button>`;
   const wmHintText = wmReady
     ? ""
-    : `腾讯会议未配置${wmMissing.length ? "：" + wmMissing.join("、") : ""}`;
+    : `腾讯会议未配置${wmMissing.length ? "：" + wmMissing.join("、") : ""}（点「腾讯会议」看怎么配）`;
 
   /* 已发通知与回执。只陈述事实：发了几版、谁读了、哪些单位压根没账号。
      「已读」不等于「派人来了」，所以这里不写「已通知到位」这种话。 */
@@ -11870,38 +12272,182 @@ function renderMeetDetail(m) {
       </div>`
     : "";
 
+  /* 议题：没有议题的计划会要在正文里点破 —— 通知会缺一整节。
+     有议题时用一行排开，序号用文本而不是列表标记，避免缩进把行距顶开。 */
+  const topics = (m.topics || []).length
+    ? `<p class="mt-meta mt-topics"><b>议题</b><span>${(m.topics || []).map((t, i) => `${i + 1}. ${esc(t)}`).join("　")}</span></p>`
+    : (planned ? `<p class="mt-meta" style="color:var(--warn)">没有填议题 —— 通知正文里会缺「会议议题」一节，收件人只知道几点在哪开会。</p>` : "");
+
+  /* 面板底部的说明行：只留「现在能不能办、为什么不能」。
+     这类话以前挤在按钮间，读起来像按钮名的一部分；现在单独一行、灰字、小一号。 */
+  const hint = !hasText
+    ? ""
+    : (planned
+      ? "成文后可发站内信到参会单位，也可复制或导出"
+      : `${MT.model_ready ? "模型就绪" : "未配置模型，无法解析"} · 事项 ${items.length} 条，已落督办 ${committed} 条`);
+  const notes = [hint, wmHintText].filter(Boolean).map((t) => `<p class="mt-note">${esc(t)}</p>`).join("");
+
   $("#mtDetail").innerHTML = `
-    <div class="mt-head">
-      <h4>${esc(m.title)}</h4>
-      <span class="mt-tag ${m.status === "draft" || m.status === "planned" ? "" : "done"}">${esc(STATUS_CN[m.status] || m.status)}</span>
+    <div class="mt-scroll">
+      <div class="mt-h">
+        <h4>${esc(m.title)}</h4>
+        <span class="mt-tag ${m.status === "draft" || m.status === "planned" ? "" : "done"}">${esc(STATUS_CN[m.status] || m.status)}</span>
+      </div>
+      <p class="mt-meta">${where}</p>
+      ${topics}
+      ${wmLine}
+      ${notes}
+      ${!hasText ? `<div class="mt-warn info">${planned
+        ? "这是一场还没召开的会，没有纪要原文。开完点「会议落实」，把纪要传上来或直接粘贴 —— 保存即按原文抽议定事项。"
+        : "这场会还没有纪要原文。点「会议落实」补上 —— 原文只写一次，写完就是解析和核对的基准。"}</div>` : ""}
+      ${(m.warnings || []).map((w) => `<div class="mt-warn info">${esc(w)}</div>`).join("")}
+      ${noticeBlock}
+      ${!hasText ? "" : (items.length ? rows : `<div class="mt-empty">还没有解析。点「解析议定事项」让模型从原文里抽——原文没写的不会被补。</div>`)}
+      ${items.length ? `<p class="mt-note" style="margin-top:14px">只有「可落库」的条目能被勾选；未通过校验的要先改字段</p>` : ""}
     </div>
-    <p class="mt-meta">${where}</p>
-    ${(m.topics || []).length
-      ? `<div class="mt-meta mt-topics"><b>议题</b>${(m.topics || []).map((t, i) => `${i + 1}. ${esc(t)}`).join("　")}</div>`
-      : (planned ? `<div class="mt-meta" style="color:var(--warn)">没有填议题 —— 通知正文里会缺「会议议题」一节，收件人只知道几点在哪开会。</div>` : "")}
-    ${wmLine}
-    <div class="mt-acts">
-      ${planned
-        ? `<button class="mini" id="mtNotice">生成会议通知</button>`
-        : `<button class="mini" id="mtParse" ${committed ? "disabled" : ""}>${items.length ? "重新解析" : "解析议定事项"}</button>`}
-      ${wmButtons}
-      <button class="mini" id="mtDel">删除会议</button>
-      <span class="hint mt-acts-hint">${planned
-        ? "成文后可发站内信到参会单位，也可复制或导出"
-        : `${MT.model_ready ? "模型就绪" : "未配置模型，无法解析"} · 事项 ${items.length} 条，已落督办 ${committed} 条`}</span>
-      <span class="hint mt-acts-hint">${wmHintText ? `${esc(wmHintText)} · ` : ""}<a class="wm-link" id="mtWmCfg">腾讯会议配置</a></span>
-    </div>
-    ${planned ? `<div class="mt-warn info">这是一场还没召开的会，没有纪要原文。开完把纪要粘进正文再解析议定事项 —— 现在解析，抽出来的只会是模型编的东西。</div>` : ""}
-    ${(m.warnings || []).map((w) => `<div class="mt-warn info">${esc(w)}</div>`).join("")}
-    ${noticeBlock}
-    ${planned ? "" : (items.length ? rows : `<div class="mt-empty">还没有解析。点「解析议定事项」让模型从原文里抽——原文没写的不会被补。</div>`)}
-    ${items.length ? `<div class="mt-acts" style="margin-top:10px;border-top:1px solid var(--line);padding-top:10px">
-      <button class="mini" id="mtCommit" ${MT.sel.size ? "" : "disabled"}>落督办（已选 ${MT.sel.size} 条）</button>
-      <button class="mini" id="mtSelOk">选中全部可落库</button>
-      <span class="hint" style="margin:6px 0 0">只有「可落库」的条目能被勾选；未通过校验的要先改字段</span>
-    </div>` : ""}`;
+    <!-- 操作栏钉在面板底部，不随正文滚动：一份纪要往下翻十几条事项时，
+         「落督办」不该跟着滚出屏幕。左边是这场会能做的事，右边才是要签发的那一步。 -->
+    <div class="mt-foot">
+      <div class="mt-foot-l">
+        ${planned
+          ? `<button class="mini" id="mtNotice">生成会议通知</button>`
+          : (hasText ? `<button class="mini" id="mtParse" ${committed ? "disabled" : ""}>${items.length ? "重新解析" : "解析议定事项"}</button>` : "")}
+        ${hasText ? "" : `<button class="mini primary" id="mtMinutes">会议落实</button>`}
+        ${wmButtons}
+        <button class="mini danger" id="mtDel">删除会议</button>
+      </div>
+      <div class="mt-foot-r">
+        ${items.length ? `<button class="mini" id="mtSelOk">选中全部可落库</button>
+        <button class="mini primary" id="mtCommit" ${MT.sel.size ? "" : "disabled"}>落督办（已选 ${MT.sel.size} 条）</button>` : ""}
+      </div>
+    </div>`;
 
   bindMeetDetail();
+}
+
+/* ---------- 会议落实：给「原文还空着」的会补录纪要 ----------
+   为什么需要这一步：会是在系统里约的（对话约的、腾讯会议订的），开完人手里有
+   纪要却没地方粘 —— 只能绕回「新建会议记录」再建一场，同一场会出现两条记录，
+   日程和督办各挂一边。「原文不可变」说的是写完不能改，一场空着正文的会补一次
+   不算改，所以入口只出现在没有正文的会上。
+
+   保存即解析：服务端在同一次请求里落原文 + 抽议定事项，这里不另设「解析」按钮。
+   但落督办仍要人勾选 —— 抽是机器判断，落库是要签发进台账的事。 */
+function meetMinutesForm(m) {
+  const mid = m.id;
+  const meta = [
+    m.held_at || "时间待定",
+    m.place || "",
+    (m.attendees || []).length ? "参会 " + (m.attendees || []).join("、") : "",
+  ].filter(Boolean).join(" · ");
+  $("#mtDetail").innerHTML = `
+    <div class="mt-scroll mt-fill">
+      <div class="mt-h"><h4>会议落实</h4><span class="mt-tag">${esc(m.title)}</span></div>
+      <p class="mt-meta">${esc(meta)}</p>
+      <div class="mt-form">
+        <div class="mt-ff">
+          <label>实际召开时间<input id="mnf_held" value="${esc(m.held_at || "")}" placeholder="2026-12-01 09:00"></label>
+          <label>纪要文件
+            <span class="file-pick">选择文件<input type="file" id="mnf_file" accept=".txt,.md,.markdown,.csv,.docx,.pdf,.xlsx,.xlsm,.pptx" style="display:none"></span>
+          </label>
+        </div>
+        <label class="full">纪要原文<textarea id="mnf_text" placeholder="粘贴纪要、速记稿或录音转写文本…"></textarea></label>
+      </div>
+      <p class="mt-note" id="mnf_pick" style="margin-top:14px">.txt / .md / .csv 本地直接读（自动认 UTF-8 / GBK）；.docx / .pdf / .xlsx 由服务端抽文字，单文件 ≤9MB。文件不另存进材料库 —— 它的正主是这条会议记录。</p>
+      <div class="mt-warn info">原文只写一次。存下去它就是解析和核对的基准，之后不能再改 —— 要换版本请新建一场会。</div>
+    </div>
+    <div class="mt-foot">
+      <div class="mt-foot-l"><p class="mt-note">保存后按原文抽议定事项；落督办仍要你勾选</p></div>
+      <div class="mt-foot-r">
+        <button class="mini" id="mnf_back">取消</button>
+        <button class="mini primary" id="mnf_save">保存并解析</button>
+      </div>
+    </div>`;
+
+  $("#mnf_back").onclick = () => selectMeeting(mid);
+
+  $("#mnf_file").onchange = async (e) => {
+    const files = [...(e.target.files || [])];
+    e.target.value = "";
+    if (!files.length) return;
+    const pick = $("#mnf_pick");
+    pick.textContent = "正在读取文件…";
+    const got = [];
+    for (const f of files) {
+      try {
+        got.push(await meetReadFile(f));
+      } catch (err) {
+        pick.textContent = `「${f.name}」读不了：${err.message}`;
+        return;
+      }
+    }
+    // 追加而不是覆盖：可能先粘了一段，再补一份转写稿
+    const boxEl = $("#mnf_text");
+    const add = got.map((g) => g.text).join("\n\n").trim();
+    boxEl.value = (boxEl.value.trim() ? boxEl.value.trim() + "\n\n" : "") + add;
+    pick.innerHTML = `${got.map((g) => `${esc(g.name)}（${g.chars} 字${g.truncated ? "，已截断" : ""}）`).join("、")} 已读入，正文共 ${boxEl.value.length} 字。保存前请通读一遍 —— 解析只认这里写的字。`;
+  };
+
+  $("#mnf_save").onclick = async () => {
+    const text = ($("#mnf_text").value || "").trim();
+    if (!text) return toast("纪要正文不能为空");
+    const btn = $("#mnf_save");
+    const reset = () => { btn.disabled = false; btn.textContent = "保存并解析"; };
+    btn.disabled = true;
+    btn.textContent = MT.model_ready ? "保存并解析中…" : "保存中…";
+    try {
+      const r = await fetch(`/api/meetings/${encodeURIComponent(mid)}/minutes`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ text, held_at: ($("#mnf_held").value || "").trim() }),
+      });
+      const d = await r.json();
+      if (r.status === 403) { reset(); return handleWriteDeny(d); }
+      if (!d.ok) { toast("保存失败：" + (d.error || "未知错误")); reset(); return; }
+      MT.sel = new Set();
+      const items = (d.meeting && d.meeting.items) || [];
+      const okN = items.filter((i) => i.verify && i.verify.status === "ok").length;
+      await selectMeeting(mid);
+      if (d.parsed) toast(`已保存，抽出 ${items.length} 条议定事项（${okN} 条通过校验）`);
+      else toast("纪要已保存，但没解析：" + (d.parse_error || "模型不可用"));
+      refreshDash();
+    } catch (e) {
+      toast("保存失败：" + e.message);
+      reset();
+    }
+  };
+}
+
+/* 一份纪要文件 → 纯文本。txt/csv 在本地读（政务文件多是 GBK，服务端拿不到原始
+   字节的解码意图），Office/PDF 交服务端（zip + XML 只该有一份实现）。 */
+async function meetReadFile(file) {
+  const name = file.name || "未命名";
+  if (file.size > 9 * 1024 * 1024) throw new Error("超过 9MB");
+  if (/\.(txt|md|markdown|csv)$/i.test(name)) {
+    const buf = await new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(r.result);
+      r.onerror = () => rej(new Error("读取失败"));
+      r.readAsArrayBuffer(file);
+    });
+    const dec = decodeBest(new Uint8Array(buf));
+    return { name, text: dec.text, chars: dec.text.length, truncated: false };
+  }
+  const b64 = await new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result || "").split(",")[1] || "");
+    r.onerror = () => rej(new Error("读取失败"));
+    r.readAsDataURL(file);
+  });
+  if (!b64) throw new Error("没能读取这个文件");
+  const d = await (await fetch("/api/attachments/parse", {
+    method: "POST",
+    headers: authHeaders(),
+    body: JSON.stringify({ files: [{ name, data: b64 }], extract_only: true }),
+  })).json();
+  const one = (d.items || [])[0] || {};
+  if (!d.ok || !one.ok) throw new Error(one.error || d.error || "解析失败");
+  return { name, text: String(one.text || ""), chars: one.chars || 0, truncated: !!one.truncated };
 }
 
 /* 会议通知：成文在服务端（纯拼装、不经模型），这里只负责呈现、改字、发送。
@@ -12063,15 +12609,18 @@ function bindNoticeModal() {
   };
 }
 
-/* 腾讯会议配置说明：**只读展示，不写配置**。
+/* 腾讯会议连接设置：**只读展示，不写配置**。
    写配置要 POST，而这个项目没有、也不该有那个接口 —— 能打开页面的人就能换掉
    别人的会议账号，比没有这个功能更糟。所以这里只说三件事：Token 去哪拿、
-   文件在哪、模板长什么样。 */
-function openWmCfg() {
+   文件在哪、模板长什么样。
+
+   放在「腾讯会议」面板里，不单开一个弹窗：配好没配好，用户点的是同一个按钮。
+   没配好时它是面板的正文（点进去就该看见怎么配），配好了就折在面板底部。 */
+function wmCfgHtml() {
   const w = MT.wemeet || {};
   const ready = !!w.ready;
   const tpl = w.template || "";
-  // 模板里的 _说明 是给读文件的人看的，弹窗下方已经成文，留着只会把关键信息挤出屏幕
+  // 模板里的 _说明 是给读文件的人看的，面板下方已经成文，留着只会把关键信息挤出屏幕
   let tplShown = tpl;
   try {
     const obj = JSON.parse(tpl);
@@ -12079,7 +12628,7 @@ function openWmCfg() {
     tplShown = JSON.stringify(obj, null, 2);
   } catch (e) { /* 模板坏了就原样显示，别把问题藏起来 */ }
   const path = w.config_path || "config/wemeet.json";
-  $("#wmCfgBody").innerHTML = `
+  return `
     <div class="wm-state ${ready ? "ok" : "bad"}">${
       ready
         ? `已配置 · Token 尾号 ${esc(w.token_tail || "—")} · ${esc(w.url || "")}`
@@ -12089,8 +12638,10 @@ function openWmCfg() {
     <div class="wm-sec">
       <label>验一下</label>
       <div class="wm-test">
-        <button class="mini" id="wmTest" ${ready ? "" : "disabled"}>测试连接</button>
-        <span class="hint" id="wmTestOut">${ready ? "握手 + 列工具，不建会、不改任何东西" : "先填 Token 再测"}</span>
+        <!-- 没配好也允许点：刚存完 wemeet.json 的人第一件事就是验一下，
+             置灰会逼他关掉面板再点一次按钮。配置是每次请求现读的，测得准。 -->
+        <button class="mini" id="wmTest">测试连接</button>
+        <span class="hint" id="wmTestOut">${ready ? "握手 + 列工具，不建会、不改任何东西" : "先填 Token 再测；填完可直接点，配置是现读的"}</span>
       </div>
     </div>
 
@@ -12118,18 +12669,30 @@ function openWmCfg() {
         没有「高级账号 × 月」的建会配额、也不用换 STS-Token。代价是它只看得见
         <b>这个 Token 所属账号</b>的会议。</p>
     </div>`;
+}
 
-  $("#wmCopyPath").onclick = async () => {
+/* 绑定上面那段里的三个按钮。onOk 只在「刚配好、测试通了」时调 ——
+   这一刻面板该从「怎么配」换成「能干什么」，否则用户得关掉再点一次。 */
+function bindWmCfg(onOk) {
+  const path = (MT.wemeet && MT.wemeet.config_path) || "config/wemeet.json";
+  const tplEl = $("#wmTpl");
+  const tplShown = tplEl ? tplEl.textContent || "" : "";
+
+  const copyPath = $("#wmCopyPath");
+  if (copyPath) copyPath.onclick = async () => {
     try { await copyText(path); toast("路径已复制"); } catch (e) { toast("复制失败，手动选中吧"); }
   };
-  $("#wmCopyTpl").onclick = async () => {
-    if (!tplShown) return toast("没有模板文件可复制");
+  const copyTpl = $("#wmCopyTpl");
+  if (copyTpl) copyTpl.onclick = async () => {
+    if (!tplShown.trim()) return toast("没有模板文件可复制");
     try { await copyText(tplShown); toast("模板已复制"); } catch (e) { toast("复制失败，手动选中吧"); }
   };
-  $("#wmTest").onclick = async () => {
-    const btn = $("#wmTest"), out = $("#wmTestOut");
-    btn.disabled = true;
-    btn.textContent = "连接中…";
+  const testBtn = $("#wmTest");
+  if (!testBtn) return;
+  testBtn.onclick = async () => {
+    const out = $("#wmTestOut");
+    testBtn.disabled = true;
+    testBtn.textContent = "连接中…";
     out.textContent = "";
     try {
       const r = await fetch("/api/wemeet/test", { method: "POST", headers: authHeaders() });
@@ -12137,17 +12700,19 @@ function openWmCfg() {
       if (r.status === 403) { handleWriteDeny(d); out.textContent = d.error || "未登录或越权"; return; }
       out.textContent = d.detail || d.error || (d.ok ? "通了" : "没通");
       out.style.color = d.ok ? "var(--ok)" : "var(--warn)";
-      if (d.ok) toast("连接可用");
+      if (d.ok) {
+        toast("连接可用");
+        // 刚填好 Token 的人下一步一定是「订会 / 取纪要」，直接把面板换过来
+        if (onOk) onOk();
+      }
     } catch (e) {
       out.textContent = "连接失败：" + e.message;
       out.style.color = "var(--warn)";
     } finally {
-      btn.disabled = false;
-      btn.textContent = "测试连接";
+      testBtn.disabled = false;
+      testBtn.textContent = "测试连接";
     }
   };
-
-  $("#wmCfgModal").classList.add("on");
 }
 
 /* ---------- 腾讯会议工具面板 ----------
@@ -12164,9 +12729,12 @@ async function openWmPanel() {
   $("#wmToolBody").innerHTML = `<div class="mt-empty">正在连接腾讯会议…</div>`;
   $("#wmToolModal").classList.add("on");
   try {
-    const d = await (await fetch("/api/wemeet/tools")).json();
+    const r = await fetch("/api/wemeet/tools");
+    const d = await r.json();
     if (!d.ok) {
-      $("#wmToolBody").innerHTML = `<div class="wm-state bad">${esc(d.detail || d.error || "连接失败")}</div>`;
+      // 没配好不是故障，是常态：直接把怎么配摆出来，别让人对着一句报错猜。
+      // 502（配了但连不上）也落这里 —— 那时最该做的事同样是看配置、点测试。
+      renderWmSetup(d);
       return;
     }
     WM.tools = d.tools || [];
@@ -12177,8 +12745,27 @@ async function openWmPanel() {
     }
     renderWmPanel();
   } catch (e) {
-    $("#wmToolBody").innerHTML = `<div class="wm-state bad">${esc(e.message)}</div>`;
+    renderWmSetup({ error: "request_failed", detail: "连不上本机服务：" + e.message });
   }
+}
+
+/* 面板的「还没配好」态：一句为什么 + 完整配置说明。
+   没有工具可调时不给空菜单 —— 空下拉框比一句「还没配好」更难懂。 */
+function renderWmSetup(d) {
+  const code = (d && d.error) || "";
+  const why = (d && (d.detail || d.error)) || "";
+  // not_configured 那句下面紧接着就是「未配置：token」，不重复说一遍；
+  // 其余失败（Token 过期、连不上）得单独讲，否则用户只看到一份配置说明，不知道错在哪
+  const banner = code && code !== "wemeet_not_configured" ? `<div class="wm-state bad">${esc(why)}</div>` : "";
+  const note = $("#wmToolNote");
+  if (note) note.textContent = "还没配好。下面说 Token 去哪拿、文件放哪、模板长什么样 —— 配完点「测试连接」就地生效。";
+  $("#wmToolBody").innerHTML = `${banner}${wmCfgHtml()}`;
+  // 测通了就地换成工具面板；连带把 MT.wemeet 拉新 —— 否则详情页那句
+  // 「腾讯会议未配置」还挂在按钮旁边，配置说明里也还写着「未配置」
+  bindWmCfg(() => {
+    if (MT.current) selectMeeting(MT.current).then(() => openWmPanel());
+    else openWmPanel();
+  });
 }
 
 /* 工具中文名与分组。**服务端只给英文工具名**（schedule_meeting、get_transcripts_details…），
@@ -12336,6 +12923,9 @@ function wmToolIntro() {
 function renderWmPanel() {
   const server = (WM.meta && WM.meta.server) || {};
   const who = [server.name, server.version].filter(Boolean).join(" ");
+  const note = $("#wmToolNote");
+  if (note) note.textContent = "订会、取纪要、查会都在这里。结果不会自动写进台账，要你点一下才算。";
+  const w = MT.wemeet || {};
   $("#wmToolBody").innerHTML = `
     <div class="wm-state ok">已连上腾讯会议${who ? `（${esc(who)}）` : ""}。
       下面的三个动作参数都从这场会的主档里取，不用手填。</div>
@@ -12364,6 +12954,11 @@ function renderWmPanel() {
         <button class="mini" id="wmRun">调用</button>
         <span class="hint" id="wmRunOut">只回结果，不写进会议主档</span>
       </div>
+    </details>
+
+    <details class="wm-adv">
+      <summary>连接设置：Token 尾号 ${esc(w.token_tail || "—")}、配置文件在哪、怎么换</summary>
+      ${wmCfgHtml()}
     </details>`;
 
   $("#wmToolSel").onchange = () => {
@@ -12378,6 +12973,8 @@ function renderWmPanel() {
   if (pt) pt.onclick = () => wmPreset("transcript", pt);
   const pr = $("#wmPresetRecent");
   if (pr) pr.onclick = () => wmPreset("recent", pr);
+  // 配好之后换 Token 是少数情况，不折叠也点不到；这里不传 onOk —— 测通了也不必重排面板
+  bindWmCfg(null);
   if (WM.result) renderWmResult(WM.result);
 }
 
@@ -12594,6 +13191,9 @@ function bindMeetDetail() {
     };
   });
 
+  const minBtn = $("#mtMinutes");
+  if (minBtn) minBtn.onclick = () => meetMinutesForm(MT.detail || MT.list.find((x) => x.id === MT.current) || { id: MT.current });
+
   const parseBtn = $("#mtParse");
   if (parseBtn) parseBtn.onclick = async () => {
     parseBtn.disabled = true;
@@ -12617,10 +13217,6 @@ function bindMeetDetail() {
 
   const wmOpen = $("#mtWmOpen");
   if (wmOpen) wmOpen.onclick = () => openWmPanel();
-
-  // 配置说明的入口一直在（没配 Token 时旁边那句「腾讯会议未配置」后面就是它）
-  const wmCfgLink = $("#mtWmCfg");
-  if (wmCfgLink) wmCfgLink.onclick = (e) => { e.preventDefault(); openWmCfg(); };
 
   const delBtn = $("#mtDel");
   if (delBtn) delBtn.onclick = async () => {
@@ -12682,19 +13278,35 @@ function newMeetingForm() {
   MT.sel = new Set();
   refreshMeetList();
   $("#mtDetail").innerHTML = `
-    <div class="mt-head"><h4>新建会议记录</h4></div>
-    <p class="mt-meta">粘贴会议记录原文。抽取只认原文——原文没写的不会被补，原文说得含糊的（比如「年底前」）会被标成待核实让你补。</p>
-    <div class="mt-form" style="margin-top:12px">
-      <label>会议标题<input id="mtf_title" placeholder="市政府第13次常务会议"></label>
-      <label>会议时间<input id="mtf_held" placeholder="2026-11-02 09:00"></label>
-      <label>主持<input id="mtf_host" placeholder="市长"></label>
-      <label>参会单位（逗号分隔）<input id="mtf_att" placeholder="市工信局, 市商务局"></label>
-      <label class="full">会议记录原文<textarea id="mtf_text" placeholder="粘贴纪要、速记稿或会议录音转写文本…"></textarea></label>
+    <div class="mt-scroll mt-fill">
+      <div class="mt-h"><h4>新建会议</h4><span class="mt-tag">待解析</span></div>
+      <p class="mt-meta">粘贴会议记录原文。抽取只认原文——原文没写的不会被补，原文说得含糊的（比如「年底前」）会被标成待核实让你补。</p>
+      <div class="mt-form">
+        <div class="mt-ff">
+          <label>会议标题<input id="mtf_title" placeholder="市政府第13次常务会议"></label>
+          <label>会议时间<input id="mtf_held" placeholder="2026-11-02 09:00"></label>
+          <label>会议主持<input id="mtf_host" placeholder="市长"></label>
+          <label>参会单位<input id="mtf_att" placeholder="市工信局、市商务局（顿号或逗号分隔）"></label>
+        </div>
+        <label class="full">会议记录原文<textarea id="mtf_text" placeholder="粘贴纪要、速记稿或会议录音转写文本…"></textarea></label>
+        <div class="mt-form-row"><button type="button" class="mt-link" id="mtf_demo">查看示例</button></div>
+      </div>
+      <div class="mt-warn info">会议助手不接录音转写。要处理录音，先用别的工具转成文字再粘进来——本服务不假装能听音视频。</div>
     </div>
-    <div class="mt-acts"><button class="mini" id="mtf_save">保存</button>
-      <button class="mini" id="mtf_demo">填入示例</button>
-      <span class="hint" style="margin:6px 0 0">保存后再点「解析议定事项」；解析和落库是两步，中间你自己看一遍</span></div>
-    <div class="mt-warn info">会议助手不接录音转写。要处理录音，先用别的工具转成文字再粘进来——本服务不假装能听音视频。</div>`;
+    <div class="mt-foot">
+      <div class="mt-foot-l"><p class="mt-note">保存后再点「解析议定事项」；解析和落库是两步，中间你自己看一遍</p></div>
+      <div class="mt-foot-r">
+        <button class="mini" id="mtf_cancel">取消</button>
+        <button class="mini primary" id="mtf_save">保存</button>
+      </div>
+    </div>`;
+
+  // 「取消」回到清单里的第一条（没有清单就关掉弹窗）：
+  // 它存在的意义只是「我点错了」，不该把人留在空白表单上。
+  $("#mtf_cancel").onclick = () => {
+    if (MT.list.length) selectMeeting(MT.list[0].id);
+    else closeMeetModal();
+  };
 
   // 示例就是官网 2026-11-25 经济运行分析会的纪要节选，粘进去能直接解析出三条议定事项
   $("#mtf_demo").onclick = () => {
@@ -13700,6 +14312,8 @@ function kbCrawlNote(text, cls) {
   const el = $("#kbCNote");
   if (!el) return;
   el.textContent = text || "";
+  // 空串就把整行收起来：这行小字平时不该占着清单顶上的位置
+  el.hidden = !el.textContent;
   el.className = "kl-cnote" + (cls ? " " + cls : "");
 }
 
@@ -13723,7 +14337,10 @@ function kbCrawlPaint(st) {
   const run = !!st.running;
   btn.disabled = run;
   btn.classList.toggle("run", run);
-  btn.textContent = run ? "⟳ 采集中…" : "⟳ 采集更新";
+  // 左栏顶那一排按钮只有「上传入库」带说明，采集是第二动作，字压到最短：
+  // 进度不写在按钮上（按钮跟着变宽变窄，会把旁边那颗按钮推走），写在下面的小字里
+  btn.textContent = run ? "⟳ 采集中" : "⟳ 采集";
+  btn.title = run ? "正在采集：扫溧阳、常州两站的政策文件栏目" : "扫一遍溧阳、常州两站的政策文件栏目，把新的文件抓回来入库；已有条目不重抓";
   if (run) {
     const sec = Number(job.elapsed || 0);
     const mm = String(Math.floor(sec / 60)).padStart(2, "0");
@@ -13864,12 +14481,17 @@ function kbEmptyHtml() {
   return `<div class="kl-empty">这一类下还没有记录。</div>`;
 }
 
+/* 类目页签。带上条数会变成「全部 182 / 指标口径 14 / …」，十二个数字挤在一行，
+   读起来像报表；条数已经在左栏顶上给了「共计 N 条」，切过来就是这一类的数。
+   页签只回答「有哪几类、现在是哪一类」。 */
 function renderKbChips() {
-  const total = Object.values(KB.counts).reduce((a, b) => a + b, 0);
   $("#kbChips").innerHTML = KB_CHIPS().map((k) => {
-    const n = k.id ? (KB.counts[k.id] || 0) : total;
-    return `<button type="button" class="ov-chip ${KB.kind === k.id ? "on" : ""}" data-kbkind="${k.id}">${esc(k.label)}<b>${n}</b></button>`;
+    return `<button type="button" class="kl-tab ${KB.kind === k.id ? "on" : ""}" role="tab"
+      aria-selected="${KB.kind === k.id ? "true" : "false"}" data-kbkind="${k.id}">${esc(k.label)}</button>`;
   }).join("");
+  // 选中的那个页签可能被横向滚出视口（类目多、窗口窄），滚回来让人看见自己点了什么
+  const on = $("#kbChips").querySelector(".kl-tab.on");
+  if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 /* 一条记录属于哪个来源：文件（rag）是人传的，其余四类都是系统自己产出的
@@ -13886,39 +14508,49 @@ const KB_SRC = {
   doc: { label: "上传文档", note: "人传的文件，长期保存，问答可召回原文" },
 };
 
+/* 清单和详情顶上那一行时间：优先用条目自己的业务时间（台账最近一笔、会议召开
+   时间），没有就退回到 `source.period` 里像时间的那个（上传文档的入库戳）。
+   两样都没有就整行不写 —— 空着一行「—」比不写更难看，还容易被当成解析失败。 */
+function kbWhen(it) {
+  const s = it.source || {};
+  const period = String(s.period || "").trim();
+  const cand = String(it.when || "").trim() || (/^\d{4}-\d{2}-\d{2}/.test(period) ? period : "");
+  if (!cand) return "";
+  // 后端有的给秒、有的用 T 分隔、有的只到日：统一成 MM-DD HH:MM 那一版
+  const m = cand.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/);
+  return m ? `${m[1]}-${m[2]}-${m[3]}${m[4] ? ` ${m[4]}:${m[5]}` : ""}` : cand;
+}
+
 function kbCardHtml(it, i) {
   const s = it.source || {};
-  // 指标条目的 period 就是「指标字典」，和左边的类型标签重复，所以不拼进去
-  const sub = [s.department, it.kind === "metric" ? "" : s.period].filter(Boolean).join(" · ");
-  // 上传文档的 id 是 doc_xxx，对用户没有意义；块数也是内部概念。给文件大小 ——
-  // 那才是人在认一份文件时会看的东西（章节和字数在右边阅读视图的头部）。
-  // 法条同理：`law_ab12#33` 是内部键，人要的是「第三十三条」或「行政法规·某令第711号」。
-  const tail = KB_IS_DOC(it.kind)
-    ? (s.report || "")
-    : it.kind === "lawbook"
-      ? ((it.ref && it.ref.no_cn) || s.report || "")
-      : it.id;
+  const when = kbWhen(it);
+  // V4：标题在前、类目标签跟在后面，下面两行分别是部门和业务时间。
+  // 编号（TZ_12345_CLOSURE 这种）不放在清单里 —— 它在右边详情的第一屏就有，
+  // 而清单是拿来扫标题的，一行内部编号只会把标题挤窄。
   return `
-    <div class="ov-card ${KB.sel === kbKey(it) ? "on" : ""}" data-kbi="${i}">
-      <div class="ov-card-top">
+    <div class="kl-card ${KB.sel === kbKey(it) ? "on" : ""}" data-kbi="${i}">
+      <div class="kl-card-h">
+        <b>${kbHl(kbTitle(it.title), KB.q)}</b>
         <span class="kl-kind ${esc(it.kind)}${KB_IS_DOC(it.kind) ? " file" : ""}">${esc(it.kind_label)}</span>
-        <span style="font-size:10px;color:var(--faint);margin-left:auto;white-space:nowrap">${esc(tail)}</span>
       </div>
-      <b>${kbHl(kbTitle(it.title), KB.q)}</b>
-      <span class="ov-sub">${esc(sub || "—")}</span>
+      <div class="kl-card-sub">${esc(s.department || "—")}</div>
+      ${when ? `<div class="kl-card-time">${esc(when)}</div>` : ""}
     </div>`;
 }
 
 function renderKbList() {
-  $("#kbCount").textContent = KB.searching
-    ? `命中 ${KB.items.length} 条${KB.items.length >= 100 ? "（只显示前 100）" : ""}`
-    : `共 ${KB.items.length} 条`;
+  // 计数写在左栏顶上（「共计 N 条」/「命中 N 条」）。检索时不能还写「共计」——
+  // 那个数是命中的条数，不是库里的总数，写错会让人以为库被筛空了。
+  const n = KB.items.length;
+  $("#kbTotal").innerHTML = KB.searching
+    ? `命中 <b>${n}</b> 条${n >= 100 ? " · 前 100" : ""}`
+    : `共计 <b>${n}</b> 条`;
   if (!KB.items.length) {
     $("#kbList").innerHTML = `<div class="hint" style="margin:8px 2px">${KB.searching ? "没有对得上的条目" : "这一类下没有条目"}</div>`;
     return;
   }
   // 分组只在「全部 + 翻目录」时做。检索结果按分数排序，插组头会把「第一条最相关」
-  // 打乱；按类型收窄时 chips 已经说明了是哪一类，再写一遍是噪音。
+  // 打乱；按类型收窄时页签已经说明了是哪一类，再写一遍是噪音。
   // 排序只影响显示顺序，data-kbi 仍存 KB.items 的原下标 —— 选中项不会错位。
   const grouped = !KB.kind && !KB.searching;
   const order = [...KB.items.keys()];
@@ -13934,13 +14566,12 @@ function renderKbList() {
     const it = KB.items[i];
     if (grouped) {
       const g = kbSrc(it);
+      // 组头只写「组名 + 条数」：下面那行解释（「指标口径 / 督办台账 / 会议记录，
+      // 带编号可回原处」）是说明书，混在清单里会让人跳过真正的条目。
       if (g !== last) {
         last = g;
-        const n = KB.items.filter((x) => kbSrc(x) === g).length;
-        const src = KB_SRC[g];
-        out.push(
-          `<div class="kl-group" data-src="${g}"><b>${src.label}<i>${n}</i></b><span>${src.note}</span></div>`
-        );
+        const cnt = KB.items.filter((x) => kbSrc(x) === g).length;
+        out.push(`<div class="kl-group" data-src="${g}" title="${esc(KB_SRC[g].note)}"><b>${KB_SRC[g].label}<i>${cnt}</i></b></div>`);
       }
     }
     out.push(kbCardHtml(it, i));
@@ -14215,8 +14846,8 @@ function renderDocReader() {
     <div class="kl-docwrap">
       <div class="kl-dochead">
         <div class="kl-h">
-          <span class="kl-kind ${esc(doc.kb_kind || "doc")} file">${esc(doc.kb_label || "上传文档")}</span>
           <h4>${esc(kbTitle(doc.name))}</h4>
+          <span class="kl-kind ${esc(doc.kb_kind || "doc")} file">${esc(doc.kb_label || "上传文档")}</span>
           ${vBadge}
         </div>
         <div class="kl-docmeta">${esc(meta)}</div>
@@ -14261,6 +14892,13 @@ function scrollDocTo(i, smooth = true) {
   DOC.sel = i;
 }
 
+/* 「出处：」字标：设计稿里这一格的标签不是排出来的字，是一枚窄体矢量字标 ——
+   字宽压到正文的四分之三、字肩切平，抄不出来，只能照原样内联（36×15，见桌面 svg/15.txt）。
+   后端只服务 / 和 /index.html，没有静态路由，所以不引外部文件；
+   抽成常量是为了别把 1.5KB 路径塞进下面那个模板字符串里，读起来全是噪声。
+   fill 交给 currentColor：颜色由 .kl-meta span 上的 color 决定，深浅两套主题自动跟。 */
+const KB_SRC_MARK = `<svg class="kl-srcmark" viewBox="0 0 36 15" width="36" height="15" role="img" aria-label="出处："><path d="M11.264 7.93601H12.544V14.576H11.264V13.664H-2.72989e-05V7.93601H1.27997V12.496H5.59997V6.92801H0.703973V1.45601H1.93597V5.76001H5.59997V6.67572e-06H6.87997V5.76001H10.64V1.44001H11.92V6.92801H6.87997V12.496H11.264V7.93601ZM25.36 5.08801V11.712H24.112V0.0160065H25.36V4.14401L25.76 3.93601C26.992 5.23201 28.496 7.02401 29.2 8.16001L28.16 8.80001C27.6 7.84001 26.448 6.33601 25.36 5.08801ZM21.104 3.61601H18.336C18.208 4.06401 18.064 4.52801 17.904 4.96001C18.304 6.72001 18.848 8.09601 19.488 9.18401C20.256 7.68001 20.8 5.85601 21.104 3.61601ZM21.648 2.46401L22.432 2.70401C22.08 5.87201 21.328 8.35201 20.256 10.272C22.064 12.464 24.448 12.896 26.896 12.896C27.376 12.896 29.024 12.896 29.648 12.88C29.456 13.184 29.232 13.776 29.168 14.112H26.832C24.112 14.112 21.536 13.616 19.616 11.312C18.576 12.784 17.312 13.856 15.856 14.608C15.648 14.352 15.184 13.872 14.896 13.696C16.48 12.928 17.808 11.824 18.848 10.256C18.24 9.28001 17.696 8.04801 17.28 6.52801C16.928 7.28001 16.544 7.93601 16.128 8.49601C15.904 8.30401 15.472 7.98401 15.168 7.84001C16.432 6.17601 17.408 3.16801 17.84 0.0480061L19.072 0.368007C18.96 1.08801 18.8 1.80801 18.624 2.51201H21.424L21.648 2.46401ZM34.272 5.60001C33.632 5.60001 33.072 5.13601 33.072 4.41601C33.072 3.68001 33.632 3.20001 34.272 3.20001C34.912 3.20001 35.488 3.68001 35.488 4.41601C35.488 5.13601 34.912 5.60001 34.272 5.60001ZM34.272 13.44C33.632 13.44 33.072 12.96 33.072 12.24C33.072 11.504 33.632 11.04 34.272 11.04C34.912 11.04 35.488 11.504 35.488 12.24C35.488 12.96 34.912 13.44 34.272 13.44Z" fill="currentColor"/></svg>`;
+
 function renderKbPreview(it) {
   const s = it.source || {};
   // 上传文档走另一套字段：它没有「责任部门」「台账状态」，有的是库、大小、
@@ -14276,39 +14914,49 @@ function renderKbPreview(it) {
   // 四个类型共用一个标签，读起来会是「期次 / 状态：2026-11-11 09:00」。
   // 指标条目的 period 是「指标字典」，和标题上的类型标签重复，干脆不占一格。
   const periodLabel = it.kind === "oversight" ? "状态" : it.kind === "lawbook" ? "时效" : "会议时间";
+  // 四格两行，和设计稿一致：来源部门 / 出处 → 条目编号 / 更新频率。
+  // 标签带冒号：这是设计稿的写法（「来源部门：」「条目编号：」），
+  // 也是表单式字段的通行写法 —— 去了冒号，标签和值之间就只剩一点间距，读起来含糊。
   const cells = [
-    `<div><span>来源部门</span><b>${esc(s.department || "—")}</b></div>`,
-    `<div><span>出处</span><b>${esc(s.report || "—")}</b></div>`,
+    `<div><span>来源部门：</span><b>${esc(s.department || "—")}</b></div>`,
+    `<div><span class="kl-srclab">${KB_SRC_MARK}</span><b>${esc(s.report || "—")}</b></div>`,
   ];
   if (it.kind !== "metric") {
-    cells.push(`<div><span>${esc(periodLabel)}</span><b>${esc(s.period || "—")}</b></div>`);
+    cells.push(`<div><span>${esc(periodLabel)}：</span><b>${esc(s.period || "—")}</b></div>`);
   }
-  // 指标只有三格（部门 / 出处 / 编号），两列排下来最后一格右侧会留个空洞，
-  // 所以让编号通栏 —— 空白格比不对齐更显眼。
+  // V4：字段改成「标签在上、值在下」的两列文字之后，指标恰好是四格
+  // （部门 / 出处 / 编号 / 更新频率），两行两列刚好填满，不再需要让编号通栏。
   // 法条这一格是条号，不是内部编号：给人看的是「第三十三条」，`law_ab12#33` 没有意义。
   const idCell = it.kind === "lawbook"
-    ? `<span>条号</span><b>${esc((it.ref && (it.ref.no_cn || it.ref.cite)) || it.id)}</b>`
-    : `<span>条目编号</span><b>${esc(it.id)}</b>`;
-  cells.push(`<div${it.kind === "metric" ? ' class="full"' : ""}>${idCell}</div>`);
+    ? `<span>条号：</span><b>${esc((it.ref && (it.ref.no_cn || it.ref.cite)) || it.id)}</b>`
+    : `<span>条目编号：</span><b>${esc(it.id)}</b>`;
+  cells.push(`<div>${idCell}</div>`);
   // 备注这一格装的东西按类型不一样：指标是更新频率、台账是最近一笔进展的时间、
   // 会议是参会单位。统一叫「备注」，读的人得自己猜这是什么时间。
   const noteLabel = it.kind === "metric" ? "更新频率" : it.kind === "oversight" ? "最近进展" : "备注";
-  if (s.note) cells.push(`<div class="full"><span>${esc(noteLabel)}</span><b>${esc(s.note)}</b></div>`);
+  // 备注是长句（「参会：…」、最近一笔进展），所以占整行；指标那一格是
+  // 「月度更新」这种短标签，跟编号并排正好填满一行，通栏反而留个空。
+  if (s.note) cells.push(`<div${it.kind === "metric" ? "" : ' class="full"'}><span>${esc(noteLabel)}：</span><b>${esc(s.note)}</b></div>`);
   // 待召开的会没有纪要原文，这不是缺数据。如实说明，别写「（无正文）」
   // 让人以为是解析失败。
   const body = it.text || (it.kind === "meeting" ? "这场会议还没有录入纪要原文，只有时间、主持人和参会单位。" : "（无正文）");
+  const when = kbWhen(it);
   $("#kbMain").innerHTML = `
     <div class="kl-h">
-      <span class="kl-kind ${esc(it.kind)}${KB_IS_DOC(it.kind) ? " file" : ""}">${esc(it.kind_label)}</span>
       <h4>${esc(kbTitle(it.title))}</h4>
+      <span class="kl-kind ${esc(it.kind)}${KB_IS_DOC(it.kind) ? " file" : ""}">${esc(it.kind_label)}</span>
+    </div>
+    <div class="kl-sub">
+      <span>${esc(s.department || "—")}</span>
+      ${when ? `<span class="kl-sub-t">${esc(when)}</span>` : ""}
     </div>
     <div class="kl-meta">${cells.join("")}</div>
     <div class="kl-sec">
-      <h5>条目内容</h5>
+      <h5>条目内容：</h5>
       <p class="kl-text">${esc(body)}</p>
     </div>
     ${quote ? `<div class="kl-sec"><h5>原文引句 · 可逐字核对</h5><blockquote class="kl-quote">${esc(quote)}</blockquote></div>` : ""}
-    ${jump ? `<div class="kl-jump">${jump}</div>` : ""}
+    ${jump ? `<div class="kl-foot">${jump}</div>` : ""}
   `;
 }
 
@@ -15062,8 +15710,6 @@ $("#mtList").onclick = (e) => {
 $("#modelModal").onclick = (e) => { if (e.target.id === "modelModal") closeModelModal(); };
 bindNoticeModal();
 $("#tmClose").onclick = () => $("#themeModal").classList.remove("on");
-$("#wmCfgClose").onclick = () => $("#wmCfgModal").classList.remove("on");
-$("#wmCfgModal").onclick = (e) => { if (e.target.id === "wmCfgModal") $("#wmCfgModal").classList.remove("on"); };
 $("#wmToolClose").onclick = () => $("#wmToolModal").classList.remove("on");
 $("#wmToolModal").onclick = (e) => { if (e.target.id === "wmToolModal") $("#wmToolModal").classList.remove("on"); };
 $("#themeModal").onclick = (e) => { if (e.target.id === "themeModal") $("#themeModal").classList.remove("on"); };
