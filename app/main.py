@@ -628,6 +628,8 @@ WRITE_POLICY: tuple[tuple[str, str, str | None], ...] = (
     # ── 会议：市级动作，市领导或秘书（秘书替领导排会、发通知是本职） ──
     ("POST", r"/api/meetings", authz.MEETING_COMMIT),
     ("POST", r"/api/meetings/[^/]+/parse", authz.MEETING_COMMIT),
+    # 会后补录纪要：落原文 + 就地解析。写的是会议主档，权限同建会。
+    ("POST", r"/api/meetings/[^/]+/minutes", authz.MEETING_COMMIT),
     ("POST", r"/api/meetings/[^/]+/commit", authz.MEETING_COMMIT),
     # 调腾讯会议建会 / 拉转写：会真的往外部系统写东西，也真的把会议全文拉回来
     ("POST", r"/api/meetings/[^/]+/wemeet", authz.MEETING_COMMIT),
@@ -1552,6 +1554,10 @@ class Handler(BaseHTTPRequestHandler):
 
         返回的是**文本**，不是答案：前端拿到之后和读本地 txt 的结果走同一条路，
         额度截断、进 planner、材料对照都不用改。
+
+        `extract_only`：只取文字、不入材料库。会议纪要补录用它 —— 那份文件的正主
+        是会议记录（原文落在 meetings.json），不该在「材料助手」里再留一份同名材料，
+        否则同一份纪要在两处各有一份、删了一处另一处还在。
         """
         raw = body.get("files")
         if not isinstance(raw, list):
@@ -1563,6 +1569,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(
                 {"ok": False, "error": "too_many_files", "limit": _MAX_ATT_FILES}, 400
             )
+        extract_only = bool(body.get("extract_only"))
 
         items: list[dict] = []
         for it in raw[:_MAX_ATT_FILES]:
@@ -1600,6 +1607,23 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 continue
             text = str(out["text"] or "")
+            if extract_only:
+                items.append(
+                    {
+                        "name": name,
+                        "ok": True,
+                        # 没有 id：这份正文没入库，调用方（会议纪要补录）自己负责
+                        # 把它写到该去的地方，别指望这里还能按 id 找回来
+                        "id": "",
+                        "kind": out.get("kind") or "",
+                        "text": text,
+                        "chars": out["chars"],
+                        "truncated": out["truncated"],
+                        "pages": out.get("pages") or 0,
+                        "note": out.get("note") or "",
+                    }
+                )
+                continue
             saved = materials_mod.save(
                 self._person(body), name, text, kind=str(out.get("kind") or ""),
                 truncated=bool(out.get("truncated")),
@@ -2912,6 +2936,8 @@ class Handler(BaseHTTPRequestHandler):
 
             if len(parts) == 2 and parts[1] == "parse":
                 return self._parse_meeting(parts[0], body)
+            if len(parts) == 2 and parts[1] == "minutes":
+                return self._meeting_minutes(parts[0], body)
             if len(parts) == 2 and parts[1] == "wemeet":
                 return self._wemeet_apply(parts[0], body)
             if len(parts) == 2 and parts[1] == "commit":
@@ -3780,6 +3806,80 @@ class Handler(BaseHTTPRequestHandler):
                 "usage": parsed.get("usage") or {},
             }
         )
+
+    def _meeting_minutes(self, mid: str, body: dict) -> None:
+        """会后补录纪要：落原文 → 就地解析，一次请求走完。
+
+        为什么把两步并成一个出口：「解析 → 落督办」中间要人核对，那一步不能省；
+        但「补录原文 → 解析」中间不产生任何判断，拆成两次点击只会让人以为没生效，
+        然后回头再建一场会。所以这里合并，**但落督办依旧单独一步** —— 抽取是机器
+        判断，落库是要签发进台账的事。
+
+        模型不可用时**不能假装解析过**：原文照样保存，如实回「未解析」并在界面上
+        留重试按钮。让保存直接失败更糟 —— 人会把纪要再粘一遍。
+        """
+        scope, allowed, why = self._require(authz.MEETING_COMMIT)
+        if not allowed:
+            audit.user_event(scope.get("person") if scope else None, "access.denied",
+                             target="meeting.minutes", payload={"reason": why})
+            return self._json({"ok": False, "error": why}, 403)
+
+        saved = meetings.set_minutes(
+            mid,
+            str(body.get("text") or ""),
+            held_at=str(body.get("held_at") or ""),
+        )
+        if not saved.get("ok"):
+            err = str(saved.get("error") or "")
+            audit.user_event(scope["person"], "meeting.minutes", target=mid,
+                             payload={"ok": False, "error": err})
+            return self._json({"ok": False, "error": err}, 404 if err == "meeting_not_found" else 409)
+
+        one = meetings.get(mid) or {}
+        out: dict = {"ok": True, "meeting": one, "parsed": False}
+
+        if not modelcfg.available():
+            out["parse_error"] = (
+                "原文已保存，但本机还没有可用模型，暂时抽不出议定事项。"
+                "配好模型后点「解析议定事项」就能补上。"
+            )
+            audit.user_event(scope["person"], "meeting.minutes", target=mid,
+                             payload={"ok": True, "parsed": False, "error": "model_unavailable"})
+            return self._json(out)
+
+        try:
+            parsed = meeting_extract.extract(
+                one.get("text") or "",
+                title=one.get("title") or "",
+                held_at=one.get("held_at") or "",
+                attendees=one.get("attendees") or [],
+                model_ref=body.get("model_ref") or one.get("model_ref"),
+            )
+        except llmclient.ModelError as exc:
+            out["parse_error"] = f"原文已保存，但模型调用失败：{exc}。可以点「解析议定事项」重试。"
+            audit.user_event(scope["person"], "meeting.minutes", target=mid,
+                             payload={"ok": True, "parsed": False, "error": "model_error"})
+            return self._json(out)
+
+        res = meetings.save_parse(mid, parsed)
+        if not res.get("ok"):
+            out["parse_error"] = str(res.get("error") or "解析结果没能落库")
+            audit.user_event(scope["person"], "meeting.minutes", target=mid,
+                             payload={"ok": True, "parsed": False, "error": "save_failed"})
+            return self._json(out)
+
+        final = meetings.get(mid) or {}
+        out.update({
+            "parsed": True,
+            "meeting": final,
+            "warnings": parsed.get("warnings") or [],
+            "usage": parsed.get("usage") or {},
+            "hint": "已按原文抽出议定事项。核对无误后再勾选落督办 —— 这一步仍要人来点。",
+        })
+        audit.user_event(scope["person"], "meeting.minutes", target=mid,
+                         payload={"ok": True, "parsed": True,
+                                  "items": len(final.get("items") or [])})
+        return self._json(out)
 
     # ---------------- 腾讯会议 ----------------
     def _wemeet_test(self) -> None:

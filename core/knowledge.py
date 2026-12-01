@@ -808,6 +808,12 @@ def to_meta(items: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
         # 没反应，读的人还得自己去检索框里再搜一遍。
         if h.get("pair"):
             item["pair"] = h["pair"]
+        # 业务时间（台账最近一笔、会议召开时间）。知识库清单的每张卡片下面要写
+        # 一行时间，原先只能从 source.period 里猜 —— 那是「状态」「指标字典」这类
+        # 各类型不同含义的字段，猜错就会把状态当成日期印出来。空值不塞键，
+        # 免得每条历史消息都多一个 when: None。
+        if h.get("when"):
+            item["when"] = h["when"]
         out.append(item)
     return out
 

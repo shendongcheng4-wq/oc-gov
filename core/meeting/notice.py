@@ -104,8 +104,10 @@ def notice_title(title: str) -> str:
     name = _meeting_name(name)
     # 标题是议题拼出来的时候（「学区归属、燃气通气、租房补贴」），后面不补
     # 「会议」就成了「关于召开……补贴的通知」，读起来像要开一场关于补贴的会。
-    # 以「会」结尾的（经济运行分析会、常务会议）不动，免得「会会议」。
-    if name and not name.endswith("会"):
+    # 已经以「会」结尾的（经济运行分析会、座谈会）不动，免得「会会议」。
+    # 「会议」也必须单独判：它结尾是「议」不是「会」，只看 endswith("会")
+    # 会拼出「市政府第14次常务会议会议的通知」—— 这个错以前真的发出去过。
+    if name and not (name.endswith("会") or name.endswith("会议")):
         name += "会议"
     return f"关于召开{name}的通知"
 

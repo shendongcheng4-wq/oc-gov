@@ -2584,7 +2584,10 @@ def test_wemeet() -> None:
     check("调用走 /api/wemeet/call", "/api/wemeet/call" in html, "")
     check("落库单独一个动作", "async function wmApply(" in html, "")
     check("没配置时把缺项写在页面上", "腾讯会议未配置" in html, "")
-    check("配置弹窗教人去哪拿 Token", "ai-skill.html" in html or "auth_url" in html, "")
+    check("配置说明并进「腾讯会议」面板，不再单开弹窗",
+          "function wmCfgHtml(" in html and 'id="wmCfgModal"' not in html, "")
+    check("详情页不再另挂「腾讯会议配置」小链接", 'id="mtWmCfg"' not in html, "")
+    check("面板里教人去哪拿 Token", "ai-skill.html" in html or "auth_url" in html, "")
     check("列表项标出线上会议", 'title="已绑定腾讯会议"' in html, "")
 
 

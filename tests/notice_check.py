@@ -59,6 +59,10 @@ def main() -> int:
     dup = notice.build(meet(title="关于召开专题会的通知"), today=date(2026, 11, 6))
     check("已是通知标题就不重复套", dup["title"] == "关于召开专题会的通知", dup["title"])
     check("正文不出现「召开召开」", "召开召开" not in dup["text"])
+    # 「会议」结尾是「议」不是「会」：只看 endswith("会") 会拼出「常务会议会议」
+    check("以「会议」结尾不补成「会议会议」", "会议会议" not in n["title"], n["title"])
+    hui = notice.build(meet(title="经济运行分析会"), today=date(2026, 11, 6))
+    check("以「会」结尾不再补会议", hui["title"] == "关于召开经济运行分析会的通知", hui["title"])
 
     print("[2] 时间")
     check("日期带正确星期", "2026年11月9日（星期一）14:30" in n["text"])

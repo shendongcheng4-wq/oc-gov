@@ -383,6 +383,66 @@ def set_transcript(mid: str, text: str, *, record_file_id: str = "",
     return box
 
 
+def set_minutes(mid: str, text: str, *, held_at: str = "") -> dict[str, Any]:
+    """会后补录纪要：把一场「待召开」的会补成会议记录。
+
+    为什么需要这个口子：会是在系统里约的（`kind == "plan"`），开完人手里有纪要，
+    却没有地方可粘 —— 之前那句「开完把纪要粘进正文」在界面上是句空话，只能
+    绕回「新建会议记录」再建一场，于是同一场会出现两条记录，日程和督办各挂一边。
+
+    **「原文不可变」说的是写完不能改，不是不能写。** 一场还空着原文的会，
+    补录一次不算改，所以这里只开这一个窄口子：
+
+    - 原文已经有字（人写的或转写拉的）→ 拒绝。两版原文并存，下一轮解析以哪版
+      为准就说不清了；要换版本请新建一场会。
+    - 已经有事项落了督办 → 拒绝。原文一换，那些已通过的引文就悬空了。
+    - 补完之后 `kind` 变 `record`、`status` 变 `draft`，`parsed_at` 归零：
+      原文是新的，解析结果也必须是新的（`items` 一并清空，虽然计划会本来也没有）。
+
+    `held_at` 传了才会改 —— 预约的 9:00 和实际开会的时间经常不是一回事，
+    补录的时候顺带把它改对，日程和会前提醒读的才是实际时间。
+    """
+    text = (text or "").strip()
+    if not text:
+        return {"ok": False, "error": "会议记录正文不能为空——没有原文就无从核对引文。"}
+    box: dict[str, Any] = {"ok": False}
+
+    def _do(doc: dict) -> dict:
+        m = _find(doc, mid)
+        if m is None:
+            box["error"] = "meeting_not_found"
+            return doc
+        committed = [i for i in (m.get("items") or []) if i.get("oversight_id")]
+        if committed:
+            box["error"] = (
+                f"这场会已经有 {len(committed)} 条事项落了督办，换原文会让那些引文悬空。"
+                "要重来请新建一场会议。"
+            )
+            return doc
+        if (m.get("text") or "").strip():
+            box["error"] = (
+                "这场会已经有纪要原文，不能再补录一次。"
+                "原文是按核对基准用的，改它等于把已通过的校验作废；要换版本请新建一场会。"
+            )
+            return doc
+
+        m["text"] = text
+        m["text_source"] = "manual"
+        # 开了会、有了原文，它就不再是「待召开」了
+        m["kind"] = "record"
+        m["status"] = "draft"
+        m["parsed_at"] = None
+        m["items"] = []
+        if (held_at or "").strip():
+            m["held_at"] = held_at.strip()
+        box["ok"] = True
+        box["meeting"] = m
+        return doc
+
+    store.update(FILE, _do, default=_empty())
+    return box
+
+
 def update_item(mid: str, iid: str, patch: dict[str, Any]) -> dict[str, Any]:
     """人工修正一条事项，改完**原地重新校验**。
 
