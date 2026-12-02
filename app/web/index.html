@@ -1427,10 +1427,15 @@ html.embedded .drawer{top:0;height:100%}
 }
 .modal-head{display:flex;align-items:center;justify-content:space-between;padding:13px 18px;border-bottom:1px solid var(--line)}
 /* 弹窗体系的字号阶梯，五个顶部面板共用一套（别再临时加档）：
-     面板标题 14 · 详情主标题 15 · 列表条目标题 13
-     正文 12.5 · 次要信息（部门/时间/元信息） 11.5 · 字段标签/角标 10.5
+     面板标题 14 · 详情主标题 14 · 列表条目标题 12
+     列表副行（事项数/部门/时间） 10.5 · 正文 12.5
+     次要信息（详情里的部门/时间/元信息） 11.5 · 字段标签/角标 10.5
    之前这五块各写各的，累出 18 档（9/9.5/10/10.5/…/17），半像素一级，
-   切一次面板字就在跳。改字号先对这张表，别在局部写新值。 */
+   切一次面板字就在跳。改字号先对这张表，别在局部写新值。
+   列表标题定 12、副行 10.5：这五个弹窗的清单栏都只有 240～300px 宽，
+   标题在 13px 时卡片被撑得偏高，一屏少看两条。会议助手先按 12 改过一轮，
+   其余四块跟上对齐 —— 不是为了拉开标题与副行的差距（都还是 1.5px），
+   而是让五块面板的清单密度一致，切面板时字不再一大一小。 */
 .modal-head h3{margin:0;font-size:14px}
 .modal-head p{margin:3px 0 0;font-size:11px;color:var(--muted)}
 .modal-head p.head-note-off{display:none}
@@ -1602,16 +1607,16 @@ html.embedded .drawer{top:0;height:100%}
 .mt-item.on{box-shadow:inset 0 0 0 2px var(--brand),0 2px 8px rgba(23,43,77,.06)}
 .mt-item-top{display:flex;align-items:center;gap:7px;margin-bottom:7px}
 .mt-item-top b{
-  flex:0 1 auto;min-width:0;font-size:13px;font-weight:600;line-height:1.4;color:var(--ink);
+  flex:0 1 auto;min-width:0;font-size:12px;font-weight:600;line-height:1.45;color:var(--ink);
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
 }
-.mt-item-sub,.mt-item-time{font-size:11.5px;line-height:1.55;color:var(--muted)}
+.mt-item-sub,.mt-item-time{font-size:10.5px;line-height:1.6;color:var(--muted)}
 .mt-item-sub{margin-bottom:4px}
 .mt-item-time{font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* 小标签：边长 24 的方块角，和输入框的 2px 圆角同一套语言 */
 .mt-badge{
   flex:0 0 auto;display:inline-flex;align-items:center;height:19px;padding:0 6px;border-radius:2px;
-  font-size:10.5px;font-style:normal;font-weight:400;white-space:nowrap;
+  font-size:10px;font-style:normal;font-weight:400;white-space:nowrap;
   background:var(--brand-soft);color:var(--brand);
 }
 .mt-badge.ok{background:var(--ok-bg);color:var(--ok)}
@@ -1628,13 +1633,13 @@ html.embedded .drawer{top:0;height:100%}
 }
 .mt-foot-l,.mt-foot-r{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
 .mt-h{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin:0 0 12px}
-/* 右侧详情的主标题，和知识库的 .kl-h h4 是同一个角色，统一 15px。
-   原先 17px 是某一轮样式调整顺手带上来的，不是设计稿定的 —— 两个面板并排点开，
-   一个 17 一个 15，切一次就觉得字在跳。字重这里 600、知识库 700 保留不动：
-   知识库标题压的是长正文，会议标题下面只有两行元信息，600 足够立住。 */
-.mt-h h4{margin:0;font-size:15px;font-weight:600;line-height:1.4;color:var(--ink)}
-.mt-meta{font-size:11.5px;line-height:1.7;color:var(--muted);margin:0 0 3px}
-.mt-note{font-size:11.5px;line-height:1.65;color:var(--faint);margin:0}
+/* 右侧详情的主标题，和知识库的 .kl-h h4、领导交办的 .asg-hd b 是同一个角色，统一 14。
+   原先的 17px 是某一轮样式调整顺手带上来的，不是设计稿定的 —— 两个面板并排点开，
+   一个 17 一个 15，切一次就觉得字在跳。
+   字重 600、知识库 700 保留不动：知识库标题压的是长正文，600 撑不住。 */
+.mt-h h4{margin:0;font-size:14px;font-weight:600;line-height:1.4;color:var(--ink)}
+.mt-meta{font-size:10.5px;line-height:1.8;color:var(--muted);margin:0 0 3px}
+.mt-note{font-size:10.5px;line-height:1.7;color:var(--faint);margin:0}
 .mt-wm{color:var(--brand);word-break:break-all}
 .mt-wm a{color:inherit}
 .mt-topics{display:flex;gap:8px;align-items:baseline}
@@ -1744,7 +1749,7 @@ html.embedded .drawer{top:0;height:100%}
 .mt-row:hover .mt-title:hover{border-color:var(--line)}
 .mt-grid{display:grid;grid-template-columns:1.1fr .8fr 1.6fr;gap:10px;margin-top:6px}
 .mt-f{display:flex;flex-direction:column;gap:4px;min-width:0}
-.mt-f label{font-size:10.5px;color:var(--muted)}
+.mt-f label{font-size:10px;color:var(--muted)}
 .mt-f input,.mt-f select,.mt-f textarea{
   font:inherit;font-size:12px;height:28px;padding:0 8px;border:1px solid var(--line);border-radius:2px;
   background:var(--surface);color:var(--ink-2);width:100%;box-sizing:border-box;
@@ -1765,7 +1770,7 @@ html.embedded .drawer{top:0;height:100%}
 .mt-tag.done{background:var(--info-bg);color:var(--info)}
 .mt-tag.done.ov-link{cursor:pointer}
 .mt-tag.done.ov-link:hover{text-decoration:underline;background:var(--brand-soft);color:var(--brand)}
-.mt-empty{color:var(--faint);font-size:12.5px;text-align:center;padding:36px 16px;line-height:1.9}
+.mt-empty{color:var(--faint);font-size:12px;text-align:center;padding:36px 16px;line-height:1.9}
 /* 已发通知：一行一版，回执照实写（已读 3/5），未覆盖单位在该行下面单独点出来 */
 .mt-notices{margin-top:16px;border-top:1px solid var(--line);padding-top:10px}
 .mt-notices-hd{font-size:11px;color:var(--faint);margin-bottom:2px}
@@ -1865,7 +1870,8 @@ html.embedded .drawer{top:0;height:100%}
 .urge-foot .mini.primary{background:var(--brand);border-color:var(--brand);color:#fff}
 .ov-main{padding:14px 18px 18px;overflow:auto;min-width:0}
 .ov-h{display:flex;align-items:baseline;gap:8px}
-.ov-h h4{margin:0;font-size:15px;line-height:1.45}
+/* 督办详情的标题，和会议/知识库/交办那三块同一个角色，一起 14 */
+.ov-h h4{margin:0;font-size:14px;line-height:1.45}
 .ov-h .ov-id{font-size:10.5px;color:var(--faint);white-space:nowrap}
 .ov-tags{display:flex;gap:5px;flex-wrap:wrap;margin:8px 0 12px}
 .ov-tag{font-size:10.5px;padding:2px 7px;border-radius:20px;border:1px solid var(--line);color:var(--muted);background:var(--surface)}
@@ -2184,14 +2190,14 @@ html.embedded .drawer{top:0;height:100%}
    比把标签顶在标题上面省一行，一屏也多看得见两条 */
 .kl-card-h{display:flex;align-items:center;gap:8px;min-width:0}
 .kl-card-h b{
-  font-size:13px;font-weight:600;color:var(--ink);line-height:1.45;min-width:0;
+  font-size:12px;font-weight:600;color:var(--ink);line-height:1.45;min-width:0;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap
 }
 .kl-card-sub{
-  margin-top:5px;font-size:11.5px;color:var(--muted);line-height:1.5;
+  margin-top:5px;font-size:10.5px;color:var(--muted);line-height:1.5;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap
 }
-.kl-card-time{margin-top:2px;font-size:11.5px;color:var(--faint);font-variant-numeric:tabular-nums}
+.kl-card-time{margin-top:2px;font-size:10.5px;color:var(--faint);font-variant-numeric:tabular-nums}
 /* 类型色块：四类记录在清单里要一眼分得开，否则标题全是「关于…的…」，
    看列表分不出这条是口径还是台账 */
 /* 类型色块：四类记录在清单里要一眼分得开，否则标题全是「关于…的…」，
@@ -2237,7 +2243,11 @@ html.embedded .drawer{top:0;height:100%}
   overflow:auto;min-width:0;min-height:0;display:flex;flex-direction:column
 }
 .kl-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
-.kl-h h4{margin:0;font-size:15px;line-height:1.45;font-weight:700;color:var(--ink)}
+/* 详情主标题：会议 .mt-h h4、领导交办 .asg-hd b 都是同一个角色，一起落在 14。
+   15px 时这两块看着比会议（14）大一档，同是「点开的这条叫什么」，切一次就觉得字在跳。
+   字重保留差异是有意的：知识库标题压的是整段正文，700 撑得住；会议标题下面只有
+   几行元信息，600 就够，跟着 700 反而抢。 */
+.kl-h h4{margin:0;font-size:14px;line-height:1.45;font-weight:700;color:var(--ink)}
 /* 出处行：左边部门、右边时间，和设计稿一致。时间靠 auto 顶到行尾，
    两边都不定宽，长部门名换行也不会把时间挤成两行。
    竖排居中而不是基线对齐：字标是图形、没有基线，按基线排会整体上浮一截。 */
@@ -2419,7 +2429,6 @@ html.embedded .drawer{top:0;height:100%}
   .kl-up-new{grid-template-columns:1fr}
   .kl-body{grid-template-columns:1fr;grid-template-rows:minmax(0,42%) minmax(0,1fr);padding:12px}
   .kl-main{padding:16px 16px 14px}
-  .kl-h h4{font-size:14px}
 }
 
 /* ---------------- AI 日程 ----------------
@@ -2429,7 +2438,8 @@ html.embedded .drawer{top:0;height:100%}
 /* 领导交办详情：比日程窄，内容只有一条任务和它的出处 */
 .asg-box{width:min(560px,94vw)}
 .asg-hd{display:flex;align-items:center;gap:8px;margin-bottom:10px}
-.asg-hd b{font-size:15px;line-height:1.4}
+/* 领导交办详情：标题和其余两块详情卡同一个角色，也是 14（见 .kl-h h4 上方那条注释） */
+.asg-hd b{font-size:14px;line-height:1.4}
 .asg-rows{display:grid;gap:6px;margin-bottom:10px}
 .asg-row{display:flex;gap:10px;font-size:12px;line-height:1.6}
 .asg-row b{flex:0 0 62px;color:var(--muted);font-weight:500}
@@ -2639,7 +2649,7 @@ html.embedded .drawer{top:0;height:100%}
 .doc-review.on{display:flex}
 .rv-head{padding:9px 13px;border-bottom:1px solid var(--line);flex:0 0 auto}
 .rv-top{display:flex;align-items:center;gap:8px}
-.rv-top b{font-size:13px}
+.rv-top b{font-size:12px}
 .rv-top .sp{flex:1}
 .rv-score{font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
 .rv-verdict{font-size:11px;color:var(--muted);margin-top:3px;line-height:1.6}
@@ -2800,7 +2810,7 @@ html.embedded .drawer{top:0;height:100%}
 .cal-card.tk-danger{border-left-color:var(--danger)}
 .cal-card.tk-muted{border-left-color:var(--faint)}
 .cal-top{display:flex;align-items:center;gap:7px}
-.cal-top b{font-size:13px;font-weight:600;flex:1;min-width:0;line-height:1.45}
+.cal-top b{font-size:12px;font-weight:600;flex:1;min-width:0;line-height:1.45}
 .cal-tag{font-size:10px;padding:0 6px;border-radius:20px;flex:0 0 auto;white-space:nowrap}
 .cal-tag.tk-brand{background:var(--brand-soft);color:var(--brand)}
 .cal-tag.tk-info{background:var(--info-bg);color:var(--info)}
@@ -2986,13 +2996,16 @@ kbd{font:inherit;font-size:10.5px;background:var(--surface-3);border:1px solid v
 .nt-item.read .nt-title{color:var(--muted)}
 .nt-item.read .nt-rule{background:var(--surface-3);color:var(--faint)}
 .nt-hd{display:flex;align-items:center;gap:10px;min-width:0}
-.nt-title{font-size:13px;font-weight:600;color:var(--ink);line-height:1.35;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nt-title{font-size:12px;font-weight:600;color:var(--ink);line-height:1.35;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nt-rule{flex:0 0 auto;font-size:10.5px;line-height:1.4;padding:2px 7px;border-radius:5px;background:var(--surface-3);color:var(--muted);white-space:nowrap}
 .nt-rule.lv-urgent{background:var(--danger-bg);color:var(--danger)}
 .nt-rule.lv-high{background:var(--warn-bg);color:var(--warn)}
 .nt-rule.lv-normal{background:var(--info-bg);color:var(--info)}
-.nt-text{font-size:12.5px;color:var(--muted);margin-top:6px;line-height:1.6}
-.nt-meta{display:flex;align-items:center;gap:14px;margin-top:5px;font-size:11.5px;color:var(--ink-2);line-height:1.55;flex-wrap:wrap}
+/* 正文预览跟标题同档 12：这里是清单里的摘要，不是详情正文。原先 12.5 比标题
+   （12）还大，一条通知读起来像「正文是主角、标题是眉批」。同档后靠字重
+   （600 对 400）和深浅（ink 对 muted）分主次，比再压到 11.5 好读。 */
+.nt-text{font-size:12px;color:var(--muted);margin-top:6px;line-height:1.6}
+.nt-meta{display:flex;align-items:center;gap:14px;margin-top:5px;font-size:10.5px;color:var(--ink-2);line-height:1.6;flex-wrap:wrap}
 .nt-foot{display:flex;align-items:center;gap:10px;margin-top:7px;flex-wrap:wrap}
 .nt-prog{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--ink-2)}
 /* 轨道用 --line 而不是 --surface-3：白卡上那点灰几乎看不见，0% 时只剩一根
@@ -3010,8 +3023,8 @@ kbd{font:inherit;font-size:10.5px;background:var(--surface-3);border:1px solid v
   .nt-deliver{display:none}      /* 窄屏先让位给页签：状态还能从「更多」里进设置看 */
   .nt-list{padding:12px 10px 14px;gap:8px}
   .nt-item{padding:12px 12px 11px}
-  .nt-title{font-size:13px}
-  .nt-text,.nt-meta{font-size:11.5px}
+  .nt-title{font-size:12px}
+  .nt-text{font-size:11.5px}
   .nt-prog{font-size:11px}
   .nt-bar{width:90px}
   .nt-at{font-size:11px}
