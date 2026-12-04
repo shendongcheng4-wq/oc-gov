@@ -131,22 +131,56 @@ REAL_ANNUAL: dict[str, dict[str, Any]] = {
 }
 
 
+def _gov():
+    """懒加载接口层。没启用、没快照、模块坏了都当没有 —— 指标查询不该因为
+    一个可选数据源挂掉。"""
+    try:
+        import govdata  # noqa: PLC0415
+
+        return govdata if govdata.enabled() else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def periods_of(code: str) -> list[str]:
-    """某指标已接入真数的期次（升序）。没有真数返回空列表。"""
-    return sorted(REAL_PERIOD.get(str(code or ""), {}))
+    """某指标已接入真数的期次（升序）。
+
+    两条来源取并集：上面手抄的统计公报/月报，和接口落下的快照。同一期两边都有时
+    以手抄的为准（见 `real_period_value`）—— 公布数是统计局核过的，接口数是业务
+    系统填报汇总出来的，两者对不上时先信前者。
+    """
+    code = str(code or "")
+    got = set(REAL_PERIOD.get(code, {}))
+    gov = _gov()
+    if gov:
+        got |= set(gov.periods_of(code))
+    return sorted(got)
 
 
 def has_period_data(code: str) -> bool:
-    return bool(REAL_PERIOD.get(str(code or "")))
+    if REAL_PERIOD.get(str(code or "")):
+        return True
+    gov = _gov()
+    return bool(gov and gov.periods_of(code))
 
 
 def real_period_value(code: str, period: str) -> dict[str, Any] | None:
     """取某指标某一期的真数。没有这一期返回 None，由调用方决定回落还是拒答。"""
-    return REAL_PERIOD.get(str(code or ""), {}).get(str(period or ""))
+    code, period = str(code or ""), str(period or "")
+    row = REAL_PERIOD.get(code, {}).get(period)
+    if row is not None:
+        return row
+    gov = _gov()
+    return gov.real_period_value(code, period) if gov else None
 
 
 def real_period_source(code: str, period: str) -> dict[str, Any] | None:
     """逐期真数的出处。形状对齐 mockdata.source_of，`mock` 为 False。"""
+    if str(period or "") not in REAL_PERIOD.get(str(code or ""), {}):
+        gov = _gov()
+        src = gov.real_period_source(code, period) if gov else None
+        if src is not None:
+            return src
     r = real_period_value(code, period)
     if r is None:
         return None
@@ -161,6 +195,53 @@ def real_period_source(code: str, period: str) -> dict[str, Any] | None:
         "api": f"GET /api/metrics/{code}",
         "mock": False,
     }
+
+
+# --------------------------------------------------------------------------
+# 同指标的第二口径（旁证）
+# --------------------------------------------------------------------------
+# 表里这两个指标，部门系统里有「同一个量、另一条报送链」的数：
+#   规上工业总产值：统计局核算值 ←→ 溧企云规上企业产销利税表汇总
+#   固定资产投资额：统计局全口径 ←→ 产业项目库清单内完成投资
+#
+# **为什么并列而不覆盖**：两条链的量级常常不一样（清单内 vs 清单外、企业进退库、
+# 报送时点），差值本身就是信息 —— 它告诉你「清单外投资还有多少」。覆盖掉就只剩
+# 一个数，而那个数的出处经不起追问。
+#
+# **为什么不是「合并成一个指标」**：口径不同就是两个数，硬合成一个既不是统计局
+# 口径也不是部门口径，谁都对不上账。
+ALT_OF: dict[str, list[str]] = {
+    "GY_OUTPUT": ["ENT_OUTPUT"],
+    "FAI_TOTAL": ["PRJ_INVEST_DONE"],
+}
+
+
+def period_alt(code: str, period: str) -> list[dict[str, Any]]:
+    """同一期的第二口径值。没有就返回空列表 —— 不拿别的期次顶。"""
+    code, period = str(code or ""), str(period or "")
+    gov = _gov()
+    if gov is None:
+        return []
+    out: list[dict[str, Any]] = []
+    for alt in ALT_OF.get(code, []):
+        row = gov.real_period_value(alt, period)
+        if row is None:
+            continue
+        src = gov.real_period_source(alt, period) or {}
+        out.append(
+            {
+                "code": alt,
+                "value": row.get("value"),
+                "yoy": row.get("yoy"),
+                "period": period,
+                "department": src.get("department") or "",
+                "report": src.get("report") or "",
+                "definition": src.get("definition") or "",
+                "interface": src.get("interface") or "",
+                "snapshot": src.get("snapshot") or "",
+            }
+        )
+    return out
 
 
 def real_annual_value(code: str) -> dict[str, Any] | None:

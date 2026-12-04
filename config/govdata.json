@@ -1,0 +1,135 @@
+{
+  "version": 2,
+  "enabled": false,
+  "note": [
+    "政务系统接口接入配置。密钥不进这个文件，只写环境变量名（config/local.env 里配）。",
+    "enabled=false 时整层不启作用，指标查询照旧走 realdata 的静态真数 —— 接口没通、或者想临时关掉，都不用改代码。",
+    "字段名按对方接口真实返回改：这里给的是按源库表结构（p_project / p_year_plan / p_process / cxly_large_company_report）猜的扁平命名。接口若返回嵌套结构，改 fields 里的点号路径即可，不用动 core/metrics/govdata.py。",
+    "两个源产出的指标都是「部门业务口径」，不是统计局核算值。它们与统计局同名指标的并列关系在 realdata.ALT_OF 里声明 —— 不覆盖，只旁证。"
+  ],
+  "sources": {
+    "prj": {
+      "label": "产业项目数据库",
+      "department": "市发展和改革委员会",
+      "report": "《市重大项目月度调度表》",
+      "base_url": "http://127.0.0.1:8080",
+      "timeout": 8,
+      "retries": 1,
+      "auth": {
+        "type": "header",
+        "name": "Authorization",
+        "prefix": "Bearer ",
+        "env": "OCTOP_GOVDATA_PRJ_TOKEN"
+      },
+      "endpoints": {
+        "plans": {
+          "path": "/api/yearPlan/list",
+          "params": {"year": "{year}", "page_size": 2000, "page": 1},
+          "rows_key": "data.list"
+        },
+        "processes": {
+          "path": "/api/process/list",
+          "params": {"year": "{year}", "page_size": 2000, "page": 1},
+          "rows_key": "data.list"
+        },
+        "projects": {
+          "path": "/api/project/list",
+          "params": {"page_size": 2000, "page": 1},
+          "rows_key": "data.list"
+        }
+      },
+      "fields": {
+        "plans": {
+          "project_id": "project_id",
+          "year": "apply_year",
+          "plan_invest": "year_invest",
+          "status": "status"
+        },
+        "processes": {
+          "project_id": "project_id",
+          "year": "apply_year",
+          "month": "apply_month",
+          "done_invest": "used_invest",
+          "status": "apply_status"
+        },
+        "projects": {
+          "id": "id",
+          "deleted": "del_flag",
+          "frozen": "freeze_status",
+          "stage": "status",
+          "town": "town"
+        }
+      },
+      "codes": {
+        "plan_status_ok": 1,
+        "process_status_ok": 2,
+        "deleted_yes": 1,
+        "frozen_yes": 1
+      },
+      "invest_unit": "万元"
+    },
+    "ent": {
+      "label": "溧阳工业集约化（溧企云）",
+      "department": "市工业和信息化局",
+      "report": "《规上工业企业产销利税月报》",
+      "base_url": "http://127.0.0.1:8081",
+      "timeout": 8,
+      "retries": 1,
+      "stamp": "create_time",
+      "auth": {
+        "type": "header",
+        "name": "Authorization",
+        "prefix": "Bearer ",
+        "env": "OCTOP_GOVDATA_ENT_TOKEN"
+      },
+      "endpoints": {
+        "reports": {
+          "path": "/api/largeCompanyReport/list",
+          "params": {"year": "{year}", "page_size": 5000, "page": 1},
+          "rows_key": "data.list"
+        }
+      },
+      "fields": {
+        "reports": {
+          "month": "month",
+          "company_id": "company_id",
+          "is_large": "is_large",
+          "output": "total_output",
+          "output_last": "last_total_output",
+          "tax": "total_tax",
+          "profit": "total_profit"
+        }
+      },
+      "codes": {
+        "is_large_yes": 1
+      },
+      "invest_unit": "万元"
+    }
+  },
+  "metrics": {
+    "FAI_PROGRESS": {
+      "source": "prj",
+      "sane": [0, 200],
+      "caveat": "分母是已填报的年度计划总投资合计，只含状态=已填报的年度计划；分子只算审核通过的月度完成投资，待审核与审核不通过的不计入。"
+    },
+    "PRJ_INVEST_DONE": {
+      "source": "prj",
+      "caveat": "列入市重大项目清单的项目，年内累计完成投资（审核通过的月度填报加总）。只含清单内项目，与固定资产投资不是同一范围。"
+    },
+    "ENT_OUTPUT": {
+      "source": "ent",
+      "sane": [10, 10000],
+      "caveat": "规上工业企业月度上报的工业总产值累计，按企业逐户汇总。与统计局核算值会有差：企业进退库、报送时点、计价方式。"
+    },
+    "ENT_TAX": {
+      "source": "ent",
+      "sane": [0.1, 2000],
+      "caveat": "规上工业企业净入库税金累计（国税+地税净入库）。只含规上工业企业，与一般公共预算收入不是同一口径。"
+    },
+    "ENT_PROFIT": {
+      "source": "ent",
+      "sane": [-2000, 2000],
+      "caveat": "规上工业企业利润总额累计，企业财务报表口径，亏损企业按负数计入。"
+    }
+  }
+}

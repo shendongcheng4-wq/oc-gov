@@ -9067,6 +9067,23 @@ async function showMetric(code) {
       </div>
     </div>`
     : `<div class="dr-note">${esc(d.series_note || "这个指标暂无走势序列。")}</div>`;
+  // 同一期的第二口径（部门系统）。并列摆着，不合并、不算结论 —— 口径差就是信息，
+  // 但改成「一个数」就既不是统计局口径也不是部门口径，谁都对不上账。
+  const altHtml = (d.alt && d.alt.length) ? `
+    <div class="dr-sec">
+      <h4>同期另一口径</h4>
+      <p style="font-size:11.5px;color:var(--muted);margin-bottom:8px">同一期另有一个来源，与上面的主值并列。两者的差通常来自统计范围与报送时点，不等于谁算错了；对外表述以主值为准。</p>
+      ${d.alt.map((a) => `
+        <div style="border-left:2px solid var(--line-3);padding:2px 0 2px 8px;margin-bottom:8px">
+          <div style="font-size:12.5px">
+            <b style="font-weight:500">${esc(a.name)}</b>
+            <span class="mono" style="margin-left:6px">${a.value}${esc(a.unit || "")}</span>
+            ${Number.isFinite(a.diff) ? `<span style="font-size:11px;color:var(--muted);margin-left:6px">（比主值${a.diff > 0 ? "低" : "高"} ${Math.abs(a.diff)}${esc(a.unit || "")}）</span>` : ""}
+          </div>
+          <div style="font-size:11px;color:var(--muted);margin-top:2px">${esc(a.department || "")}${a.report ? " · " + esc(a.report) : ""}</div>
+          ${a.definition ? `<div style="font-size:11px;color:var(--faint);margin-top:2px">${esc(a.definition)}</div>` : ""}
+        </div>`).join("")}
+    </div>` : "";
   const html = `
     <div class="dr-valor">
       <span class="v mono">${valor}</span>
@@ -9092,6 +9109,8 @@ async function showMetric(code) {
         <dt>接口</dt><dd style="font-family:ui-monospace,monospace;font-size:11px">${esc(d.source.api)}</dd>
       </dl>
     </div>
+
+    ${altHtml}
 
     <div class="dr-sec">
       <h4>使用注意</h4>

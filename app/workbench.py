@@ -113,6 +113,9 @@ def kpis(codes: list[str] | None = None) -> list[dict[str, Any]]:
                 "real_override": bool(r.get("real_override")),
                 # 没接入真数的指标要能一眼看出来，否则演示值会被当成统计局的数
                 "demo": bool(r.get("demo")),
+                # 另一口径（部门系统同期的数）。空列表 = 没有第二个来源。
+                # 界面并排显示，不合并、不算差值的结论 —— 判断交给人。
+                "alt": r.get("alt") or [],
                 "series": [p["value"] for p in r["series"]],
                 "source": {
                     "department": r["source"]["department"],
@@ -1107,13 +1110,21 @@ def metric_catalog(watched: list[str]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for code, meta in md.METRICS.items():
         r = md.query_metric(code, None, 2)
-        unit = r["unit"]
+        # 已注册但接口还没接到数的指标是正常状态（部门口径那几个一开始就是空的）。
+        # 以前这里直接 r["unit"]，加一个没真数的指标就整页 500 —— 目录页不该被
+        # 一个空指标带崩。缺值显示「—」，不显示 0（0 是另一个意思）。
+        unit = r.get("unit") or meta["unit"]
+        value = r.get("value")
         out.append(
             {
                 "code": code,
-                "name": r["name"],
+                "name": r.get("name") or meta["name"],
                 "unit": unit,
-                "display": f"{r['value']:,}" if unit in ("亿元", "户", "个", "项") else f"{r['value']:g}",
+                "display": (
+                    "—"
+                    if value is None
+                    else (f"{value:,}" if unit in ("亿元", "户", "个", "项") else f"{value:g}")
+                ),
                 "note": _target_note(r),
                 "watched": code in seen,
             }
@@ -1176,6 +1187,9 @@ def metric_detail(code: str) -> dict[str, Any] | None:
             "api": m["api"],
         },
         "real_override": overridden,
+        # 同一期的第二口径：部门系统的数，与统计局并列展示。抽屉里单独一行，
+        # 各自写出处 —— 谁更权威、差多少，让看的人自己判。
+        "alt": r.get("alt") or [],
         "series": [] if overridden else r["series"],
         "series_note": series_note,
     }

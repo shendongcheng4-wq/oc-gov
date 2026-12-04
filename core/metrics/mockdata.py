@@ -372,6 +372,100 @@ METRICS: dict[str, dict[str, Any]] = {
         ],
         "api": "GET /api/metrics/LIVELIHOOD_DONE",
     },
+    # ---- 部门业务系统口径（不是统计局核算值）--------------------------------
+    # 下面四个的数来自部门系统的接口，没有演示序列（real_only）：接口没接上就是
+    # 没有，不编一个演示值顶着。它们的口径与统计局同类指标**不等价**，
+    # 所以在 `realdata.ALT_OF` 里只作旁证并列，不覆盖统计局那条。
+    "PRJ_INVEST_DONE": {
+        "code": "PRJ_INVEST_DONE",
+        "name": "市重大项目年度完成投资额",
+        "aliases": [
+            "重大项目完成投资", "重大项目投资额", "项目完成投资",
+            "重大项目投了多少", "清单内投资",
+        ],
+        "unit": "亿元",
+        "direction": "positive",
+        "department": "市发展和改革委员会",
+        "report": "《市重大项目月度调度表》",
+        "frequency": "月",
+        "cumulative": True,
+        "kind": "total",
+        "real_only": True,
+        "definition": (
+            "列入市重大项目清单的项目，年内累计完成的投资额，取各项目月度填报中"
+            "审核通过的当月完成投资加总。只含清单内项目。"
+        ),
+        "caveats": [
+            "只含列入市重大项目清单的项目，与固定资产投资（全部 500 万元以上项目）不是同一范围，两者差额主要是清单外投资。",
+            "以审核通过的填报为准。月度填报有审核滞后，最近一期可能偏低，不等同于当月实际完成。",
+        ],
+        "api": "GET /api/metrics/PRJ_INVEST_DONE",
+    },
+    "ENT_OUTPUT": {
+        "code": "ENT_OUTPUT",
+        "name": "规上工业企业总产值（部门口径）",
+        "aliases": [
+            "规上企业总产值", "企业上报产值", "产销利税表产值", "工信口径产值",
+        ],
+        "unit": "亿元",
+        "direction": "positive",
+        "department": "市工业和信息化局",
+        "report": "《规上工业企业产销利税月报》",
+        "frequency": "月",
+        "cumulative": True,
+        "kind": "total",
+        "real_only": True,
+        "definition": (
+            "规上工业企业按月上报的工业总产值，年内累计，按现价计算，"
+            "由部门系统按企业逐户汇总。"
+        ),
+        "caveats": [
+            "企业自行上报、部门汇总，与统计局核算的规上工业总产值会有差异：企业进退库、报送时点、价格与自制品计价方式都会影响。",
+            "用于看趋势和结构；对外表述统计口径的数时，仍以统计局为准。",
+        ],
+        "api": "GET /api/metrics/ENT_OUTPUT",
+    },
+    "ENT_TAX": {
+        "code": "ENT_TAX",
+        "name": "规上工业企业净入库税金",
+        "aliases": ["规上企业税金", "企业净入库税收", "工业企业税收", "净入库税金"],
+        "unit": "亿元",
+        "direction": "positive",
+        "department": "市工业和信息化局（税务数据回流）",
+        "report": "《规上工业企业产销利税月报》",
+        "frequency": "月",
+        "cumulative": True,
+        "kind": "total",
+        "real_only": True,
+        "definition": (
+            "规上工业企业当年净入库税金合计（国税与地税净入库，含增值税、企业所得税等），"
+            "由税务数据回流至部门系统后按企业汇总。"
+        ),
+        "caveats": [
+            "只含规上工业企业，不含建筑业、服务业、个体工商户，与一般公共预算收入不是同一口径。",
+            "净入库为扣减退税后的数，受留抵退税、汇算清缴影响，单月波动大。",
+        ],
+        "api": "GET /api/metrics/ENT_TAX",
+    },
+    "ENT_PROFIT": {
+        "code": "ENT_PROFIT",
+        "name": "规上工业企业利润总额",
+        "aliases": ["规上企业利润", "工业企业利润", "利润总额", "企业利润"],
+        "unit": "亿元",
+        "direction": "positive",
+        "department": "市工业和信息化局",
+        "report": "《规上工业企业产销利税月报》",
+        "frequency": "月",
+        "cumulative": True,
+        "kind": "total",
+        "real_only": True,
+        "definition": "规上工业企业当年利润总额累计，企业财务报表口径，亏损企业按负数计入合计。",
+        "caveats": [
+            "企业财务报表口径，与统计口径的利润总额在投资收益、政府补助计入方式上有差。",
+            "亏损企业按负数计入，合计数下降不代表所有企业都在减利。",
+        ],
+        "api": "GET /api/metrics/ENT_PROFIT",
+    },
 }
 
 # --------------------------------------------------------------------------
@@ -762,7 +856,7 @@ def _real_only_query(code: str, period: str | None, today: date | None = None) -
         }
         for p in periods
     ]
-    return {
+    out = {
         "ok": True,
         "code": code,
         "name": meta["name"],
@@ -784,6 +878,9 @@ def _real_only_query(code: str, period: str | None, today: date | None = None) -
         "real_override": False,
         "demo": False,
     }
+    # 只有真数的指标同样可能有第二口径（规上产值：统计局 vs 溧企云汇总），
+    # 别因为走了另一条取数路径就漏掉旁证。
+    return _with_alt(out)
 
 
 def query_metric(
@@ -910,7 +1007,7 @@ def query_metric(
             result["source"] = src
         result["real_override"] = True
         result["demo"] = False
-        return result
+        return _with_alt(result)
 
     annual = rd.real_annual_value(code) if rd else None
     if annual is not None and end == f"{annual['year']}-12":
@@ -930,6 +1027,40 @@ def query_metric(
         # 值来自公报、序列仍是演示：这条标记给展示层判定用，不参与任何计算。
         result["real_override"] = True
         result["demo"] = False
+    return _with_alt(result)
+
+
+def _with_alt(result: dict[str, Any]) -> dict[str, Any]:
+    """给结果挂上「另一口径」（部门系统同期的数）。
+
+    只加一个 `alt` 字段，**不动** value / yoy / source：正文和数字闸仍然以主值为准，
+    旁证是并列展示 + 人工判断用的。
+
+    为什么要有这个：同一屏上「规上工业总产值」有两个来源 —— 统计局核算值和溧企云
+    企业上报汇总值。以前只能给一个，用户没法知道两者差多少、差在哪。并排放着、
+    各自带出处，判断就交回给人了。`facts_of` 会把 alt 里的数一起放进数字白名单，
+    所以模型引用副值也说得通，但它引用时必须自己讲清是哪个口径 —— 那是它的活。
+    """
+    rd = _realdata()
+    if rd is None:
+        return result
+    code, period = result.get("code"), result.get("period")
+    if not code or not period:
+        return result
+    try:
+        alts = rd.period_alt(code, period)
+    except Exception:  # noqa: BLE001
+        return result
+    if not alts:
+        return result
+    main = result.get("value")
+    for a in alts:
+        meta = METRICS.get(str(a.get("code") or ""), {})
+        a["name"] = meta.get("name") or a.get("code")
+        a["unit"] = meta.get("unit") or result.get("unit")
+        if isinstance(main, (int, float)) and isinstance(a.get("value"), (int, float)):
+            a["diff"] = round(float(main) - float(a["value"]), 2)
+    result["alt"] = alts
     return result
 
 
