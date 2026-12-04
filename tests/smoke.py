@@ -1602,6 +1602,48 @@ def test_experts() -> None:
     liv_units = {x.get("unit") for x in idx_all if x["kind"] != "metric" and kb_mod.in_domain(x, by_id["livelihood"]["domain"])}
     check("民生域读不到生态环境局的事项", "市生态环境局" not in liv_units, str(liv_units)[:80])
 
+    # ---- 台账覆盖：每条督办事项都得有人认领 ----
+    #
+    # 这段的由来：15 条督办事项里原来有 11 条，六位分管参谋一位都读不到 ——
+    # 民生实事的责任单位是民政/卫健/教育/人社/工信/商务/公安/团市委，这些单位
+    # 一个都不在任何域的 units 里，于是只有总参谋看得到。表现是正文答得出
+    # 「完成 40 项」，参谋却说不出「哪几项卡在签收」：它手上一条台账都没有。
+    # 补单位之后这里必须是 0。只要还漏一条，就是配置的问题，不是模型没说好。
+    spans = [e for e in roster if e["id"] != "chief"]
+    ov_rows = [r for r in idx_all if r["kind"] == "oversight"]
+    orphan = [r["id"] for r in ov_rows if not any(kb_mod.in_domain(r, e.get("domain")) for e in spans)]
+    check("督办事项没有无人认领的", not orphan, f"{len(orphan)}/{len(ov_rows)} {orphan}")
+
+    liv_ids = {r["id"] for r in ov_rows if kb_mod.in_domain(r, by_id["livelihood"]["domain"])}
+    # 颐养、护育、教育、医疗、就业各挑一条：新补的五个单位每个都要真能命中，
+    # 只验总数的话，漏配一个单位仍可能凑够条数。
+    check(
+        "民生参谋读得到颐养护育教育医疗就业",
+        {"DB2026-0027", "DB2026-0033", "DB2026-0035", "DB2026-0018", "DB2026-0030", "DB2026-0031"} <= liv_ids,
+        str(sorted(liv_ids)),
+    )
+    eco_ids = {r["id"] for r in ov_rows if kb_mod.in_domain(r, by_id["economy"]["domain"])}
+    # 夹具里没有工信、商务主办的事项，用新增就业那条验：它的协办里正是这两家。
+    # 单靠这一条还不够 —— 有人把 units 里两个单位删了，只要 0031 还过，测试照样绿。
+    # 所以再直接卡一次配置。
+    check("经济参谋读得到协办到工业商贸口的事项", "DB2026-0031" in eco_ids, str(sorted(eco_ids)))
+    eco_units = set((by_id["economy"].get("domain") or {}).get("units") or ())
+    check("经济域挂着工业与商贸口", {"市工信局", "市商务局"} <= eco_units, str(sorted(eco_units)))
+    check(
+        "社会治理参谋读得到事故处理中心",
+        "DB2026-0029" in {r["id"] for r in ov_rows if kb_mod.in_domain(r, by_id["society"]["domain"])},
+        "",
+    )
+    # 协办会让同一条事项落进几个域（新增就业：人社局主办，发改委、工信局、商务局
+    # 协办，于是民生、项目、经济三位都看得到）。这是设计允许的 —— 会议参会方同理
+    # —— 但得知道有几条，太多就说明该改成「主办优先、协办兜底」了。
+    multi = {
+        r["id"]: [e["id"] for e in spans if kb_mod.in_domain(r, e.get("domain"))]
+        for r in ov_rows
+    }
+    wide = {k: v for k, v in multi.items() if len(v) > 1}
+    check("跨域同看的事项不超过 3 条", len(wide) <= 3, str(wide))
+
     # 简称/全称的归一。台账写「市发改委」、指标字典写「市发展和改革委员会」，
     # 不归一的话经济参谋的督办条目是 0 条，而界面只会显示「本域内无记录」。
     check("简称能归到全称（发改委）", kb_mod._unit_related("市发改委", {"市发展和改革委员会"}), "")
