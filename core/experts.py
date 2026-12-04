@@ -32,9 +32,12 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import re
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +51,10 @@ import numgate  # noqa: E402
 # 与 EXPERTS 里有几位专家无关 —— 专家名单可以扩到十几个，但一次别全叫上。
 # 接口的 max 和后端的截断都引用这一个常量，别在别处再写死数字。
 MAX_PER_CALL = 3
+
+# 一次会诊最多同时开几个模型请求。不是越大越好：同一家供应商的并发配额、
+# 以及「六路同时打字」在界面上也未必好看。4 位分管参谋刚好一波跑完。
+MAX_PARALLEL = 4
 
 # 总参谋的固定 id。它不绑域，职责是「收口」：等分管参谋说完，再归类、挑重点。
 # 单独选中它时由 `expand_for_chief` 展开成全部分管参谋 + 它自己（排最后）。
@@ -853,6 +860,71 @@ def _refs_block(refs: list[dict[str, Any]] | None) -> str:
     return "\n".join(lines)
 
 
+# 「这一问是不是接着上一轮问的」——只在明显时才把上一轮摆给参谋。
+# 三条取或：同指标、同事项、或这句本身就是一句短追问（「那第二件呢」「为什么没签收」）。
+# 判宽了会出事：上一轮问 GDP、这一轮问供暖，把增速摆在签收问题前面，它会被拽回旧话题。
+_FOLLOWUP_HINT = re.compile(
+    r"(^那|^这|上述|刚才|前面|上面|后面|第[一二三四五六七八九十\d]+[件项个条家]"
+    r"|为什么|怎么|如何|^再[拆看算说查]|^还有|呢)"
+)
+
+
+def _is_followup(
+    question: str,
+    codes: list[str],
+    refs: list[dict[str, Any]] | None,
+    last: dict[str, Any],
+) -> bool:
+    """上一轮和这一轮是不是同一件事。判据都在明面上，不猜语义。"""
+    if set(codes or ()) & set(last.get("codes") or ()):
+        return True
+    now = {str(r.get("title") or "") for r in (refs or []) if r.get("title")}
+    if now & set(last.get("titles") or ()):
+        return True
+    q = (question or "").strip()
+    return len(q) <= 20 and bool(_FOLLOWUP_HINT.search(q))
+
+
+def _recall_block(
+    recall: list[dict[str, Any]] | None,
+    expert_id: str,
+    question: str,
+    codes: list[str],
+    refs: list[dict[str, Any]] | None,
+) -> str:
+    """把上一轮摆到参谋面前，让「那第二件谁在办」接得上。
+
+    这一段以前完全没有：参谋只拿到本轮问句 + 本轮数值，追问一句就失忆 ——
+    正文那边有对话历史（`chat.context`），唯独参谋这一层是断的。表现是用户
+    追问后，参谋像第一次听说这件事，把上一轮的判断原样再说一遍，或者干脆
+    答成另一件事。
+
+    只在与本轮相关时给（见 `_is_followup`）；不相关时宁可不给，多一段无关
+    背景只会把它引回旧话题。
+    """
+    if not recall:
+        return ""
+    last = recall[-1]
+    if not _is_followup(question, codes, refs, last):
+        return ""
+
+    lines = ["【同一场会的上一轮】"]
+    if last.get("question"):
+        lines.append(f"市长上一轮问：{last['question']}")
+    said = str((last.get("said") or {}).get(expert_id) or "").strip()
+    if said:
+        lines.append(f"你上一轮说的是：{said}")
+    else:
+        # 要写「没发言」，不能省略：省掉它，模型会把下面那句「保持一致」
+        # 理解成「顺着别人说」，于是复述分管参谋的观点 —— 正是要防的那种。
+        lines.append("你上一轮没有发言（没被叫上，或那件事不涉你的域）。")
+    lines.append(
+        "接续要求：这一轮如果是接着上一轮问，判断要和上面保持一致；改口就说清是哪个数、"
+        "哪件事变了。**不要重复上一轮已经说过的话**，只补这一轮新增的判断。"
+    )
+    return "\n".join(lines)
+
+
 # 总参谋的收口要求。单独拆出来是因为它和「说四句话」是两件事：
 # 前面几位说「我这块怎么样」，总参谋要说「这几块里先看哪一块」。
 _CHIEF_ASK = (
@@ -906,6 +978,43 @@ def _out_of_scope(expert: dict[str, Any], codes: list[str]) -> bool:
     if not dom or not got:
         return False
     return not (dom & got)
+
+
+def _is_cancelled(exc: BaseException) -> bool:
+    """这是不是「用户点了停止」，而不是「这位参谋没答上来」。
+
+    `ask.TurnCancelled` 不能在模块顶层导入：ask 反过来 import 本模块，会成环。
+    这里只在出错时扫一遍已加载的模块（`ask` 和 `metrics.ask` 两种导入名都可能
+    出现），不额外触发导入。分开判的理由很实际 —— 停止信号如果被当成普通异常
+    接住，界面上会冒出六张「解读失败：TurnCancelled」，用户明明是自己喊的停。
+    """
+    for mod in list(sys.modules.values()):
+        name = getattr(mod, "__name__", "")
+        if name != "ask" and not name.endswith(".ask"):
+            continue
+        cls = getattr(mod, "TurnCancelled", None)
+        if isinstance(cls, type) and isinstance(exc, cls):
+            return True
+    return False
+
+
+def _error_view(expert: dict[str, Any], exc: BaseException) -> dict[str, Any]:
+    """一位参谋炸了，也得留一张卡说明为什么没说话。
+
+    并发之后单点的异常不再是「整轮失败」，而是「这一位没答上来」。这条路径就是
+    把异常翻成一张正常的空卡 —— 否则前端会少一张卡，用户以为是他没被叫到。
+    """
+    return {
+        "id": expert["id"],
+        "name": expert["name"],
+        "avatar": expert["avatar"],
+        "brief": expert.get("brief", ""),
+        "focus": expert["focus"],
+        "ok": False,
+        "text": "",
+        "why": f"解读失败：{str(exc)[:80] or exc.__class__.__name__}",
+        "refs": [],
+    }
 
 
 def _interpret_one(
@@ -1008,6 +1117,7 @@ def interpret(
     refs_by_expert: dict[str, list[dict[str, Any]]] | None = None,
     cap: int | None = None,
     records: str = "",
+    recall: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """给一份已经算好的答案配专家解读。
 
@@ -1030,6 +1140,11 @@ def interpret(
 
     `cap` 见 `cap_for`：默认按 MAX_PER_CALL 截，总参谋在场时放开，
     因为它就是被展开出来收口的，砍到 3 位等于让它对着半张桌子做综合。
+
+    `recall` 是同一会话最近几轮的摘要（`chat.recall`）：上一轮问什么、答什么、
+    这位参谋当时说了什么。参谋这一层以前没有对话记忆，追问一句「那第二件呢」
+    就接不上 —— 正文有 `history`，参谋只有本轮数值。只在与本轮相关时拼进
+    提示词（见 `_is_followup`），不相关时保持原样。
     """
     raw = [str(x) for x in (expert_ids or [])]
     ids = raw[: cap_for(raw, cap)]  # 一次会诊不该变成刷模型；总参谋在场例外
@@ -1061,6 +1176,17 @@ def interpret(
             f"方向信号：{'；'.join(signals) if signals else '（无同比环比数据）'}",
         ]
     allow = numgate.numbers_in(digest) if digest else None
+    # 上一轮回答和参谋原话里的数（都已经过过一次闸）。**不并进 allow**：
+    # 只有这位参谋这一轮真的拿到了「上一轮」那一段，这些数才算他的出处。
+    # 无条件并进去等于把上一轮的数在本轮全局放行 —— 换了话题还照放，
+    # 数字闸就漏了一个口子。
+    prev_nums: set[float] = set()
+    if recall:
+        prev = " ".join(
+            [str(r.get("answer") or "") for r in recall]
+            + [t for r in recall for t in (r.get("said") or {}).values()]
+        )
+        prev_nums = numgate.numbers_in(prev)
 
     # 总参谋从名单里摘出来，排到最后单独跑：它要说的话依赖别人说了什么，
     # 和分管参谋挤在同一个 for 里就只能是「并列的第七个角度」。
@@ -1068,22 +1194,29 @@ def interpret(
     with_chief = CHIEF_ID in ids
     total = len(peers) + (1 if with_chief else 0)
 
+    # 分管参谋是并发跑的，事件会从几个线程同时进来。StepLog 和前端都按
+    # 「到达就追加」处理，不加锁的话 `_open` 这张表会被踩坏（一条 start 被另一
+    # 条 start 覆盖，那条步骤就永远收不了尾）。锁只包住这一次回调，不含模型调用。
+    _step_lock = threading.Lock()
+
     def emit(phase: str, expert: dict[str, str], i: int, ok: bool | None = None) -> None:
         if not on_step:
             return
         payload: dict[str, Any] = {"phase": phase, "name": expert["name"], "index": i, "total": total}
         if ok is not None:
             payload["ok"] = ok
-        on_step("experts", payload)
+        with _step_lock:
+            on_step("experts", payload)
 
-    def one(eid: str, i: int, peer_views: list[dict[str, Any]] | None) -> dict[str, Any] | None:
-        """一位参谋的一轮。`peer_views` 非 None 表示这位是收口的总参谋。"""
-        expert = find(eid)
-        if expert is None:
-            return None
-        emit("start", expert, i)
+    def one(expert: dict[str, Any], i: int, peer_views: list[dict[str, Any]] | None) -> dict[str, Any]:
+        """一位参谋的一轮。`peer_views` 非 None 表示这位是收口的总参谋。
+
+        start 不在这里发：调用方按名单顺序先把每位的 start 打完再并发，
+        界面上的顺序才不会被「谁先抢到线程」打乱。
+        """
+        eid = expert["id"]
         if _out_of_scope(expert, codes):
-            # 进度事件照报：前端已经显示「正在看材料」，这一位不报 done 会永远停在那
+            # 进度事件照报：前端已经显示「正在看材料」，这一位不收尾会永远停在那
             view: dict[str, Any] = {
                 "id": expert["id"],
                 "name": expert["name"],
@@ -1096,7 +1229,7 @@ def interpret(
                 "why": f"本轮问的不是你关注的事（{expert['focus']}），未作解读。",
                 "refs": [],
             }
-            emit("done", expert, i, False)
+            emit("end", expert, i, False)
             return view
 
         refs = list((refs_by_expert or {}).get(eid) or [])
@@ -1114,23 +1247,69 @@ def interpret(
             if peer_views is not None and not refs
             else _refs_block(refs)
         )
+        past = _recall_block(recall, eid, question, codes, refs)
+        # 只有真拿到「上一轮」这一段，上一轮的数才是这位参谋的出处。
+        # 没拿到（换了话题）还放行，等于给数字闸开一个跟本轮无关的口子。
+        one_allow = ((allow or set()) | prev_nums) if (past and prev_nums) else allow
         user_content = "\n".join(
-            base + [_numbers_block(result)] + extra + [ref_block, "按你的角色说四句话以内。"]
+            base
+            + [_numbers_block(result)]
+            + ([past] if past else [])
+            + extra
+            + [ref_block, "按你的角色说四句话以内。"]
         )
-        view = _interpret_one(expert, user_content, result, model_ref, refs, allow=allow)
-        emit("done", expert, i, view["ok"])
+        view = _interpret_one(expert, user_content, result, model_ref, refs, allow=one_allow)
+        emit("end", expert, i, view["ok"])
         return view
 
-    views: list[dict[str, Any]] = []
+    catalog = {e["id"]: dict(e) for e in _load()}
+    seats: list[tuple[dict[str, Any], int]] = []
     for i, eid in enumerate(peers, 1):
-        v = one(eid, i, None)
-        if v is not None:
-            views.append(v)
+        expert = catalog.get(eid)
+        if expert is not None:
+            seats.append((expert, i))
+            emit("start", expert, i)
+
+    # 并发口径：分管参谋彼此独立，只共用同一份数值，串行跑 4 位就是 4 倍等待。
+    # 三件事必须显式处理，否则并发是净亏：
+    #   1. 用量 sink 是 contextvar（llmclient.track_usage），线程池不继承上下文 ——
+    #      直接 submit，这一段 token 会静默记不进账。所以每条任务复制一份当前上下文
+    #      再在副本里 run；副本里的 sink 仍指向同一个 list，append 回来照样汇总。
+    #   2. on_step 会被多线程同时调用，见上面那把 `_step_lock`。
+    #   3. 结果按**名单下标**归位，不按完成顺序 —— 谁先回话谁排前面，界面每问一次
+    #      顺序都不一样，用户会以为名单变了。
+    # 总参谋不进来：它要说的话依赖前面几位说了什么，这条顺序不能为了省时间动。
+    slots: list[dict[str, Any] | None] = [None] * len(seats)
+    if seats:
+        with ThreadPoolExecutor(
+            max_workers=min(len(seats), MAX_PARALLEL), thread_name_prefix="expert"
+        ) as pool:
+            jobs = {}
+            for idx, (expert, i) in enumerate(seats):
+                ctx = contextvars.copy_context()  # 必须在调用线程复制，才带得上 sink
+                jobs[pool.submit(ctx.run, one, expert, i, None)] = (idx, expert, i)
+            for fut, (idx, expert, i) in jobs.items():
+                try:
+                    slots[idx] = fut.result()
+                except Exception as exc:  # noqa: BLE001 一位失败不该带走其他位
+                    if _is_cancelled(exc):
+                        raise
+                    slots[idx] = _error_view(expert, exc)
+                    emit("end", expert, i, False)
+    views: list[dict[str, Any]] = [v for v in slots if v is not None]
+
     if with_chief:
-        # 收口放在最后：拿到的是**已裁过**的 views，所以被数字闸丢掉的那几位
-        # 不会以「说过话」的身份出现在总参谋面前。它得知道谁真的没说话。
-        v = one(CHIEF_ID, total, views)
-        if v is not None:
-            views.append(v)
+        chief = catalog.get(CHIEF_ID)
+        if chief is not None:
+            emit("start", chief, total)
+            # 收口放在最后：拿到的是**已裁过**的 views，所以被数字闸丢掉的那几位
+            # 不会以「说过话」的身份出现在总参谋面前。它得知道谁真的没说话。
+            try:
+                views.append(one(chief, total, views))
+            except Exception as exc:  # noqa: BLE001 收口失败也只丢这一段
+                if _is_cancelled(exc):
+                    raise
+                views.append(_error_view(chief, exc))
+                emit("end", chief, total, False)
 
     return views

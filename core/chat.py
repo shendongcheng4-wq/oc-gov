@@ -1224,6 +1224,77 @@ def context(
     ]
 
 
+# 参谋接续用的上一轮摘要。截断口径和三处用途对齐：问句够认出是哪件事，
+# 答案够接住指代，参谋原话够让它「别重复自己」—— 再长就变成把上一轮重讲一遍。
+_RECALL_Q = 80
+_RECALL_A = 180
+_RECALL_VIEW = 200
+
+
+def recall(thread_id: str | None, drop_tail: int = 0, limit: int = 1) -> list[dict[str, Any]]:
+    """最近几轮的「问了什么、答了什么、参谋当时怎么说」。
+
+    与 `context()` 分工不同：那份只回灌正文，供**模型**解析指代（「那上个月呢」）；
+    参谋卡和指标代码是回放字段，明确定义为「不进模型上下文」（见 app/main.py
+    落库处的注释）。可参谋要接住「那第二件呢」，需要的恰恰是这两样 —— 上一轮
+    问过哪些指标、自己当时说过什么。所以单独读一份，只递给 experts，不进模型窗口。
+
+    `drop_tail` 与 `context()` 同义：重答时正在重答的那一轮不参与，否则参谋会
+    把自己上一版的说法当成「上一轮」，改来改去都跳不出那一版。
+
+    返回按时间正序，`limit` 只保留最后几轮（越近的越有用）。
+    """
+    if not thread_id:
+        return []
+    thread = get(thread_id)
+    if not thread:
+        return []
+
+    flat: list[tuple[str, dict[str, Any]]] = []
+    for turn in _turns_of(thread):
+        if turn.get("user"):
+            flat.append(("user", turn["user"]))
+        if turn.get("pick"):
+            flat.append(("assistant", turn["pick"]))
+    if drop_tail > 0:
+        flat = flat[: max(0, len(flat) - int(drop_tail))]
+
+    rows: list[dict[str, Any]] = []
+    question = ""
+    for role, msg in flat:
+        if role == "user":
+            question = str(msg.get("content") or "").strip()
+            continue
+        meta = msg.get("meta")
+        meta = meta if isinstance(meta, dict) else {}
+        views = meta.get("expert_views") or []
+        rows.append(
+            {
+                "question": question[:_RECALL_Q],
+                "answer": str(msg.get("content") or "").strip()[:_RECALL_A],
+                "codes": [str(c) for c in (meta.get("metric_codes") or [])],
+                "names": [str(n) for n in (meta.get("metric_names") or [])],
+                # 事项标题：上一轮和这一轮是否在说同一件事，靠它判，不靠字数
+                "titles": sorted(
+                    {
+                        str(r.get("title") or "")
+                        for v in views
+                        for r in (v.get("refs") or [])
+                        if r.get("title")
+                    }
+                ),
+                # 只收真说过话的那几位。skipped 的 why 是系统话术，不算他的观点
+                "said": {
+                    str(v.get("id")): str(v.get("text") or "").strip()[:_RECALL_VIEW]
+                    for v in views
+                    if v.get("ok") and v.get("text")
+                },
+            }
+        )
+        question = ""
+    return rows[-max(1, int(limit)) :]
+
+
 def known_metrics(
     thread_id: str | None = None,
     owner: str | None = None,

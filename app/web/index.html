@@ -777,6 +777,15 @@ html.ask-fold .ask-rail{display:flex}
 .ev-note{margin-top:4px;font-size:10px;line-height:1.6;color:var(--faint)}
 .ev-ref.link{color:var(--brand);cursor:pointer}
 .ev-ref.link:hover{text-decoration:underline}
+/* 「就这句追问」：卡片是终点还是入口，差别就在这一行。
+   只用文字、不加边框 —— 一张卡里已经有一个依据区，再来一颗实心按钮会把
+   「他在说什么」压成次要信息；这行只在 hover 时亮起来，不抢正文。 */
+.ev-foot{margin-top:5px;display:flex;align-items:center;gap:12px}
+.ev-ask{font-size:10.5px;color:var(--faint);cursor:pointer;user-select:none}
+/* 鼠标进到这张卡里才把它提亮一档：静止时它不该和正文抢，但完全不提示又等于
+   没有这个入口 —— 卡片能不能追问，用户得看得见一次才记得住。 */
+.ev:hover .ev-ask{color:var(--muted)}
+.ev-ask:hover{color:var(--brand);text-decoration:underline}
 .ev.off{background:var(--surface-2);border-style:dashed}
 .ev.off p{color:var(--faint);font-size:11px}
 /* 「这事不归他管」和「模型没给出来」是两回事：前者是正常结果，后者是故障。
@@ -6254,6 +6263,13 @@ function aiBubble(r, ref) {
       <p>${esc(v.ok ? v.text : v.why || "未给出解读")}</p>
       ${v.note ? `<div class="ev-note">${esc(v.note)}</div>` : ""}
       ${refLine}
+      ${
+        // 只有真说了话的卡才给入口。跳过/失败的那几张没有可追问的内容，
+        // 挂一颗按钮上去，点完只会得到一句「本轮没说什么」。
+        v.ok && v.text
+          ? `<div class="ev-foot"><span class="ev-ask" data-evask="${esc(v.id)}" data-evname="${esc(v.name || "")}">就这句追问</span></div>`
+          : ""
+      }
     </div>`,
     };
   });
@@ -6649,9 +6665,11 @@ function renderExpertSelect() {
     row("", "×", "不使用参谋", "不用参谋：直接给数、不补解读，随时可以再选", "直接给数、不补解读", !EXP.cur, "none");
 }
 
-function selectExpert(eid) {
-  // 再点一次已选中的 = 取消，回到空白
-  EXP.cur = !eid || EXP.cur === eid ? null : eid;
+function selectExpert(eid, force) {
+  // 再点一次已选中的 = 取消，回到空白。
+  // `force` 是给「就这句追问」用的：那一下是「接着这一位问下去」，不是开关 ——
+  // 当前已经选中他时，再点一次也应该是选中，而不是把自己取消掉。
+  EXP.cur = force ? (eid || null) : (!eid || EXP.cur === eid ? null : eid);
   // 记住这一选：拟办权挂在「AI秘书团」上，刷新一次就丢的话，用户每次回来都得
   // 重新选一遍；忘选的那次会被答成「没有对应的指标」（见 loadExperts 的说明）。
   try { localStorage.setItem("ocgov.expert", EXP.cur || ""); } catch (e) { /* 隐私模式 */ }
@@ -6660,6 +6678,30 @@ function selectExpert(eid) {
   // 选完人就回到输入框：这一步只是开问前的设置，不该多占一次点击。
   const q = $("#q");
   if (q) q.focus();
+}
+
+/* 「就这句追问」：把参谋切到说话的那一位，并把追问问句的落点写进输入框。
+   为什么不预填参谋的原话 —— 那句话一进问句，正文模型会把它当成用户的主张
+   再复述一遍，等于把一段解读抄进答案里。只写「就上面「X」说的这点，」：
+   指代由服务端补（`chat.recall` 会把这位参谋上一轮的原话摆回他面前），
+   用户接着打的是自己的问题，不是替他转述。
+   输入框已经有半句话时不覆盖（和「附外部数据核对」同一个约定）：用户正在
+   打的东西比这次点击重要，把参谋切过去、说一声就够了。 */
+function askExpertAgain(eid, name) {
+  if (!eid) return;
+  selectExpert(eid, true);
+  const q = $("#q");
+  if (!q) return;
+  const lead = name ? `就上面「${name}」说的这点，` : "就上面那段解读，";
+  if (q.value.trim()) {
+    toast(`已切到${name || "该参谋"}，把要追问的话写进输入框就行`);
+    return;
+  }
+  q.value = lead;
+  // 必须派发 input：草稿靠它存，斜杠层也靠它判断要不要关
+  q.dispatchEvent(new Event("input", { bubbles: true }));
+  q.focus();
+  try { q.setSelectionRange(lead.length, lead.length); } catch (e) { /* 老浏览器 */ }
 }
 
 function closeExpertMenu() {
@@ -7357,7 +7399,9 @@ function copyBubble(el) {
   // 折叠条也是界面元件：复制出来一句「另 6 位参谋的原始意见 · 展开」，粘到汇报
   // 材料里等于一句没人看得懂的残句。折着的卡片本来就不进 innerText（hidden），
   // 展开过的照原样带上 —— 所见即所得。
-  clone.querySelectorAll(".trace, .trace-fold, .steps, .steps-fold, .ai-usage, .fail-ops, .ev-fold").forEach((n) => n.remove());
+  // `.ev-foot` 是参谋卡上的「就这句追问」：复制出去的是内容，不是操作项。
+  // 留在剪贴板里，粘到微信上会变成一句没人能点的灰字。
+  clone.querySelectorAll(".trace, .trace-fold, .steps, .steps-fold, .ai-usage, .fail-ops, .ev-fold, .ev-foot").forEach((n) => n.remove());
   const text = (clone.innerText || "").trim();
   if (!text) return;
   copyText(text).then(
@@ -15344,6 +15388,14 @@ document.addEventListener("click", (e) => {
   if (evdel) {    e.preventDefault();
     if (!confirm("删掉这份佐证？原件会从服务器上删除。")) return;
     return ovDelEvidence(evdel.dataset.evdel);
+  }
+
+  // 参谋卡上的「就这句追问」：切到说话的那位，把落点写进输入框。
+  // 必须排在 kbref 之前判：按下这一行时，手指也在卡片里，先认按钮再认依据。
+  const evask = e.target.closest("[data-evask]");
+  if (evask) {
+    e.preventDefault();
+    return askExpertAgain(evask.dataset.evask, evask.dataset.evname || "");
   }
 
   // 知识库条目：事项跳台账详情，会议跳会议记录

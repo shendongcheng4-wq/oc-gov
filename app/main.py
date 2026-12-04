@@ -4136,10 +4136,10 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(out)
 
     # ---------------- 问数 ----------------
-    def _prepare(self, body: dict) -> tuple[dict, list, str, dict, list, str | None]:
+    def _prepare(self, body: dict) -> tuple[dict, list, str, dict, list, str | None, list]:
         """建/取会话、取历史、落用户消息。
 
-        返回 `(thread, history, question, ctx, atts, reply_to)`。
+        返回 `(thread, history, question, ctx, atts, reply_to, recall)`。
 
         `ctx` 是本轮上下文的裁剪统计（总几轮、带了几轮、裁掉几轮）。它会一路
         传到回答的 meta 里 —— 界面必须把「哪几轮已经不在上下文」说出来。
@@ -4147,6 +4147,8 @@ class Handler(BaseHTTPRequestHandler):
         `archived`）。正文一律从材料库按 id 取，会话记录里只留 id 和清单。
         `reply_to` 是这一版答案要挂到哪条问句上：新问句就是刚落的这条，重答
         则是原来那条 —— 答案落库时带上它，同一问的几版才认得出来是一家。
+        `recall` 是给参谋用的最近几轮摘要（`chat.recall`），与 `history` 分开：
+        参谋卡和指标代码不进模型上下文，这是既有边界。
         """
         question = str(body.get("question") or "").strip()
         if not question:
@@ -4246,6 +4248,10 @@ class Handler(BaseHTTPRequestHandler):
         # **再上一轮**的问句摘成孤儿，模型会看到一句没有回答的提问。
         drop = (1 + (1 if (turn or {}).get("pick") else 0)) if redoing else 0
         history = _read_history(drop_tail=drop)
+        # 参谋的「上一轮」单独取一份：参谋要接住「那第二件呢」，需要 meta 里的
+        # 指标代码和自己上次说过的话，而那两样刻意不进模型上下文（见 _save_turn）。
+        # 放在 append 之前，取到的才是上一轮，不是刚落的这句问话。
+        recall = chat.recall(thread["id"], drop_tail=drop)
 
         if redoing:
             reply_to = str((turn["user"] or {}).get("id") or "") or None
@@ -4262,7 +4268,7 @@ class Handler(BaseHTTPRequestHandler):
         if mem_bg:
             history = mem_bg + history
 
-        return thread, history, question, ctx, atts, reply_to
+        return thread, history, question, ctx, atts, reply_to, recall
 
     def _persist_answer(
         self, thread_id: str, result: dict, reply_to: str | None = None
@@ -4426,6 +4432,7 @@ class Handler(BaseHTTPRequestHandler):
         atts: list,
         on_step: Any = None,
         should_stop: Any = None,
+        recall: list | None = None,
     ) -> dict | None:
         """先走对话层（core/agent.py），由模型自己决定查什么、要不要澄清。
 
@@ -4445,6 +4452,7 @@ class Handler(BaseHTTPRequestHandler):
             res = agent_mod.run(
                 question,
                 history=history,
+                recall=recall,
                 model_ref=thread.get("model_ref"),
                 person_id=self._person(body),
                 expert_ids=_expert_ids(body),
@@ -4468,7 +4476,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _ask(self, body: dict) -> None:
         try:
-            thread, history, question, ctx, atts, reply_to = self._prepare(body)
+            thread, history, question, ctx, atts, reply_to, recall = self._prepare(body)
         except ValueError as exc:
             return self._json({"ok": False, "error": str(exc)}, 400)
 
@@ -4498,12 +4506,13 @@ class Handler(BaseHTTPRequestHandler):
                     ),
                     attachments=atts,
                     on_step=_step_pusher(log),
+                    recall=recall,
                 )
                 result = _harness_fallback(question, result, atts) or result
         else:
             # 先走对话层：模型自己决定查指标、扫台账、翻记录，还是反问一句澄清。
             # 它返回 None（没模型 / 没查通 / 带附件）时才落到原来的单向链路。
-            result = self._converse(question, thread, history, body, atts, on_step=_step_pusher(log))
+            result = self._converse(question, thread, history, body, atts, on_step=_step_pusher(log), recall=recall)
             if result is None:
                 result = ask_mod.ask(
                     question,
@@ -4517,6 +4526,7 @@ class Handler(BaseHTTPRequestHandler):
                     ),
                     attachments=atts,
                     on_step=_step_pusher(log),
+                    recall=recall,
                 )
                 # 问数/知识库/资料库都没命中时，用 octop_harness 引擎（含插件工具）兜底。
                 # 只在装了 harness 且结果 refused 时才走，否则保持原结果不变。
@@ -4551,7 +4561,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _ask_stream(self, body: dict) -> None:
         try:
-            thread, history, question, ctx, atts, reply_to = self._prepare(body)
+            thread, history, question, ctx, atts, reply_to, recall = self._prepare(body)
         except ValueError as exc:
             return self._json({"ok": False, "error": str(exc)}, 400)
 
@@ -4576,21 +4586,27 @@ class Handler(BaseHTTPRequestHandler):
         # 的话第一段的耗时会偏小，而第一段（解析意图）恰恰是最长的那一段之一。
         log = StepLog()
 
+        # 分管参谋是并发跑的，事件从几个线程同时进来。这一手做三件事：收流水、
+        # 落 turn、写 socket —— 三件都不接受交错。写 socket 尤其要紧：两帧同时
+        # 往同一个 wfile 里塞，客户端会收到半截 JSON，那一整条流就断了。
+        push_lock = threading.Lock()
+
         def push(payload: dict) -> None:
-            # 顺手收一条阶段流水（见 StepLog）。放在落日志之前：断线时这一轮仍然
-            # 会跑完并落库，流水要跟着一起留下，不能只留给还在接的那个页面。
-            log.feed(payload)
-            # 先记日志再写 socket：断线时这一步就是唯一能把结果留下的地方。
-            # 没有它，重连只能靠「再问一遍」，而那一遍又要重新烧 token。
-            seq = turn_push(turn_id, payload)
-            frame = f"id: {turn_id}-{seq}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
-            try:
-                self.wfile.write(frame.encode("utf-8"))
-                self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                # 客户端中途关页面时 wfile 会抛 BrokenPipe。这一轮仍然跑完并落库
-                # （对应 octop 的「断开不杀 turn」语义），只是没人接了，不该因此报错。
-                pass
+            with push_lock:
+                # 顺手收一条阶段流水（见 StepLog）。放在落日志之前：断线时这一轮仍然
+                # 会跑完并落库，流水要跟着一起留下，不能只留给还在接的那个页面。
+                log.feed(payload)
+                # 先记日志再写 socket：断线时这一步就是唯一能把结果留下的地方。
+                # 没有它，重连只能靠「再问一遍」，而那一遍又要重新烧 token。
+                seq = turn_push(turn_id, payload)
+                frame = f"id: {turn_id}-{seq}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                try:
+                    self.wfile.write(frame.encode("utf-8"))
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    # 客户端中途关页面时 wfile 会抛 BrokenPipe。这一轮仍然跑完并落库
+                    # （对应 octop 的「断开不杀 turn」语义），只是没人接了，不该因此报错。
+                    pass
 
         push(
             {
@@ -4615,6 +4631,7 @@ class Handler(BaseHTTPRequestHandler):
                 atts,
                 on_step=step,
                 should_stop=lambda: cancel_requested(turn_id),
+                recall=recall,
             )
             if result is None:
                 result = ask_mod.ask(
@@ -4628,6 +4645,7 @@ class Handler(BaseHTTPRequestHandler):
                     known_metrics=chat.known_metrics(thread["id"], owner=self._person(body)),
                     attachments=atts,
                     should_stop=lambda: cancel_requested(turn_id),
+                    recall=recall,
                 )
                 # 问数/知识库/资料库都没命中时，用 octop_harness 引擎兜底（同 _ask）
                 fb = _harness_fallback(question, result, atts)

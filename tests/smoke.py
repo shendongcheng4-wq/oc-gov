@@ -1593,7 +1593,7 @@ def test_experts() -> None:
         on_step=lambda name, data: steps2.append(data),
     )[0]
     check("越界参谋被标记跳过", v_skip.get("skipped") is True, str(v_skip)[:90])
-    check("跳过的参谋仍报 done", [s["phase"] for s in steps2] == ["start", "done"], str(steps2))
+    check("跳过的参谋仍报 end", [s["phase"] for s in steps2] == ["start", "end"], str(steps2))
     check("跳过时写明原因", "不是" in (v_skip.get("why") or ""), str(v_skip.get("why")))
     eco_metrics = {
         x["id"] for x in idx_all if x["kind"] == "metric" and kb_mod.in_domain(x, by_id["eco"]["domain"])
@@ -1718,6 +1718,120 @@ def test_experts() -> None:
         ex._refs_block([])[:60],
     )
 
+    # ---- 参谋记忆：追问「那第二件呢」要接得上 ----
+    #
+    # 参谋这一层原来只有本轮数值，正文有 history、参谋没有 —— 追问一句它就像
+    # 第一次听说，把上一轮的判断原样再说一遍，或者答成另一件事。这里卡四件事：
+    # 上一轮取得到、换了话题不硬接、相关时进 prompt、上一轮的数不算编造。
+    th = chat.create("smoke-expert-recall")
+    chat.append(th["id"], "user", "现在最该盯哪几件")
+    chat.append(
+        th["id"],
+        "assistant",
+        "城管局两件在办且都逾期，供暖预案逾期 9 天，先看签收。",
+        meta={
+            "metric_codes": ["LIVELIHOOD_DONE"],
+            "metric_names": ["民生实事完成项数"],
+            "expert_views": [
+                {
+                    "id": "livelihood",
+                    "name": "民生保障参谋",
+                    "ok": True,
+                    "text": "供暖预案还没签收，先督城管局补签。",
+                    "refs": [{"title": "冬季供暖保障预案报备"}],
+                },
+                {"id": "eco", "name": "生态环境参谋", "ok": False, "skipped": True,
+                 "text": "", "why": "不涉其域"},
+            ],
+        },
+    )
+    got = chat.recall(th["id"])
+    last = got[-1] if got else {}
+    check(
+        "recall 取到上一轮问句",
+        str(last.get("question") or "").startswith("现在最该盯"),
+        str(got)[:90],
+    )
+    check(
+        "recall 带参谋原话",
+        "供暖预案" in str((last.get("said") or {}).get("livelihood") or ""),
+        str(got)[:90],
+    )
+    check("recall 带指标代码", last.get("codes") == ["LIVELIHOOD_DONE"], str(got)[:90])
+    check(
+        "没说过话的参谋不进 said",
+        "eco" not in (last.get("said") or {}),
+        str(last.get("said"))[:80],
+    )
+    check("recall 带事项标题", "冬季供暖保障预案报备" in (last.get("titles") or []), str(last.get("titles"))[:80])
+
+    # 判据：同指标、同事项、或这一句本身是短追问
+    check("追问句判为同一件事", ex._is_followup("那第二件谁在办", [], [], last) is True, "")
+    check("换了话题不硬接", ex._is_followup("7月GDP是多少", [], [], last) is False, "")
+    check(
+        "同指标一定算接续",
+        ex._is_followup("这个指标还行吗", ["LIVELIHOOD_DONE"], [], last) is True,
+        "",
+    )
+    check(
+        "同事项一定算接续",
+        ex._is_followup("后来怎么样了", [], [{"title": "冬季供暖保障预案报备"}], last) is True,
+        "",
+    )
+    # 「再」只在「再看/再算」这类动词前才算追问：「再就业人员多少」是一个完整
+    # 的新问题，把它判成追问会把上一轮的话题硬拽进来。
+    check("「再拆开看」判为追问", ex._is_followup("再拆开看", [], [], last) is True, "")
+    check("「再就业人员多少」不判追问", ex._is_followup("再就业人员多少", [], [], last) is False, "")
+    blk = ex._recall_block(got, "livelihood", "那第二件谁在办", [], [])
+    check("记忆段带上上一轮原话", "你上一轮说的是" in blk and "供暖预案" in blk, blk[:90])
+    check(
+        "没发言的参谋明确写出来",
+        "你上一轮没有发言" in ex._recall_block(got, "eco", "那第二件谁在办", [], []),
+        "",
+    )
+    check(
+        "要求里写明别重复上一轮",
+        "不要重复上一轮已经说过的话" in blk,
+        blk[-90:],
+    )
+    check("不相关时整段为空", ex._recall_block(got, "livelihood", "7月GDP是多少", [], []) == "", "")
+    check("没有历史时整段为空", ex._recall_block([], "livelihood", "那第二件呢", [], []) == "", "")
+
+    # 端到端：相关时进 prompt，且上一轮的数被当作出处（否则「接住上一轮」的
+    # 第一句就会被数字闸判成编造、整段丢掉 —— 越会接话越容易被罚）
+    old_chat_r = ex.llmclient.chat_text
+    old_avail_r = ex.llmclient.available
+    seen_recall: list[str] = []
+
+    def _capture_recall(*a, **k):
+        seen_recall.append(a[1] if len(a) > 1 else "")
+        return {"text": "那件逾期 9 天还没签收，先督城管局补签。", "model": "stub"}
+
+    ex.llmclient.available = lambda: True
+    ex.llmclient.chat_text = _capture_recall
+    try:
+        v = ex.interpret(
+            {"question": "那第二件谁在办", "metric_names": [], "facts": [], "numbers": []},
+            ["livelihood"],
+            recall=got,
+        )[0]
+        v_off = ex.interpret(
+            {"question": "7月GDP是多少", "metric_names": [], "facts": [], "numbers": []},
+            ["livelihood"],
+            recall=got,
+        )[0]
+    finally:
+        ex.llmclient.chat_text = old_chat_r
+        ex.llmclient.available = old_avail_r
+    check("上一轮进了参谋 prompt", "同一场会的上一轮" in seen_recall[0], seen_recall[0][:90])
+    check(
+        "上一轮的数算出处",
+        v["ok"] is True and "9 天" in v["text"],
+        str(v)[:120],
+    )
+    check("换了话题不带上一轮", "同一场会的上一轮" not in seen_recall[1], seen_recall[1][:90])
+    check("换话题时不受上一轮数字影响（该拦就拦）", v_off["ok"] is False, str(v_off)[:120])
+
     # 没模型时必须给出原因，而不是抛异常或编一段
     old = ex.llmclient.available
     ex.llmclient.available = lambda: False
@@ -1744,8 +1858,157 @@ def test_experts() -> None:
         )
     finally:
         ex.llmclient.available = old
-    check("每位专家各报 start/done", [s["phase"] for s in steps] == ["start", "done", "start", "done"], str([s["phase"] for s in steps]))
-    check("失败时 done 带 ok=False", all(s["ok"] is False for s in steps if s["phase"] == "done"), str(steps)[:90])
+    # 并发：两次 start 先按名单顺序打完，再按完成顺序收尾 —— 不再是一条 start
+    # 一条 end 交替。相位名是 end（不是 done），StepLog / 前端只认这一个。
+    check(
+        "并发时先报齐 start 再报 end",
+        [s["phase"] for s in steps] == ["start", "start", "end", "end"],
+        str([s["phase"] for s in steps]),
+    )
+    check(
+        "start 按名单顺序",
+        [s["index"] for s in steps if s["phase"] == "start"] == [1, 2],
+        str([s.get("index") for s in steps]),
+    )
+    check("收尾带 ok=False", all(s["ok"] is False for s in steps if s["phase"] == "end"), str(steps)[:90])
+
+    # 并发与用量：参谋们同时调模型，但两件事不能因此在账上/顺序上出错。
+    import threading as _threading
+    import time as _time
+
+    old_chat_c = ex.llmclient.chat_text
+    old_avail_c = ex.llmclient.available
+    label = {e["id"]: e["name"] for e in ex._load()}
+    in_flight = {"now": 0, "peak": 0}
+    gate = _threading.Lock()
+
+    def slow_chat(system_prompt, user_content, **kw):
+        with gate:
+            in_flight["now"] += 1
+            in_flight["peak"] = max(in_flight["peak"], in_flight["now"])
+        try:
+            _time.sleep(0.40)
+        finally:
+            with gate:
+                in_flight["now"] -= 1
+        # 用量必须走 llmclient 自己的 sink：这里是 contextvar，线程池不会自动
+        # 继承。直接调 _record 才能真的测到「并发有没有把账弄丢」。
+        ex.llmclient._record({"ok": True, "usage": {"total_tokens": 5}, "model": "fake"})
+        return {"text": "压力仍在，建议本周核一次进度。", "model": "fake", "usage": {"total_tokens": 5}}
+
+    ex.llmclient.chat_text = slow_chat
+    ex.llmclient.available = lambda: True
+    try:
+        with ex.llmclient.track_usage() as sink_c:
+            t0 = _time.monotonic()
+            vc = ex.interpret(
+                {"question": "经济民生怎么样", "metric_names": [], "facts": []},
+                ["livelihood", "economy"],
+                model_ref="fake/x",
+            )
+            cost = _time.monotonic() - t0
+    finally:
+        ex.llmclient.chat_text = old_chat_c
+        ex.llmclient.available = old_avail_c
+    check("分管参谋真并发（耗时接近一位，不是两位相加）", cost < 0.65, f"{cost:.2f}s")
+    check("确实有两路同时在路上", in_flight["peak"] >= 2, str(in_flight))
+    check("并发下用量不丢", len(sink_c) == 2, f"{len(sink_c)} 条")
+    check(
+        "结果按名单归位，不按谁先回话",
+        [v["id"] for v in vc] == ["livelihood", "economy"],
+        str([v["id"] for v in vc]),
+    )
+
+    # 一位参谋炸了，只该丢这一位 —— 并发之后这一点更要紧：一个异常若不接住，
+    # 整个线程池的 result() 会把六段解读一起带走。
+    def boom_chat(system_prompt, user_content, **kw):
+        if label["economy"] in system_prompt:
+            raise RuntimeError("boom")
+        return {"text": "建议本周核一次进度。", "model": "fake", "usage": {}}
+
+    ex.llmclient.chat_text = boom_chat
+    ex.llmclient.available = lambda: True
+    try:
+        vb = ex.interpret(
+            {"question": "经济民生怎么样", "metric_names": [], "facts": []},
+            ["livelihood", "economy"],
+            model_ref="fake/x",
+        )
+    finally:
+        ex.llmclient.chat_text = old_chat_c
+        ex.llmclient.available = old_avail_c
+    check("一位抛异常不影响其他位", [v["ok"] for v in vb] == [True, False], str(vb)[:120])
+    check("炸掉的那位说明原因", "boom" in (vb[1].get("why") or ""), str(vb[1])[:90])
+
+    # 用户点停止：信号得往上抛，不能翻成六张「解读失败」。并发之后这条更要紧 ——
+    # 异常如果只是在某个线程里被捕掉，主线程会当作一切正常继续跑完。
+    import ask as ask_stop  # noqa: E402  （core/metrics/ask.py）
+
+    def stop_chat(*a, **kw):
+        raise ask_stop.TurnCancelled()
+
+    ex.llmclient.chat_text = stop_chat
+    ex.llmclient.available = lambda: True
+    stopped_experts = False
+    try:
+        try:
+            ex.interpret(
+                {"question": "经济民生怎么样", "metric_names": [], "facts": []},
+                ["livelihood", "economy"],
+                model_ref="fake/x",
+            )
+        except ask_stop.TurnCancelled:
+            stopped_experts = True
+    finally:
+        ex.llmclient.chat_text = old_chat_c
+        ex.llmclient.available = old_avail_c
+    check("停止信号不被当成参谋失败", stopped_experts, "")
+
+
+    # 回放口径：一条 start 必须被同一名字的那条 end 收掉。以前发的是 done，
+    # StepLog 只认 end，于是「处理过程」里每位参谋都多一行、且永远「进行中」。
+    sys.path.insert(0, str(ROOT / "app"))
+    import main as srv_step  # noqa: E402
+
+    slog = srv_step.StepLog()
+    slog.feed({"type": "experts", "phase": "start", "name": "经济运行参谋", "index": 1, "total": 2})
+    slog.feed({"type": "experts", "phase": "end", "name": "经济运行参谋", "index": 1, "total": 2, "ok": True})
+    slog.close_open()
+    check(
+        "参谋步骤 start/end 配成一条",
+        len(slog.items) == 1 and slog.items[0].get("ms") is not None and slog.items[0].get("ok") is True,
+        str(slog.items),
+    )
+
+    # 并发真跑一遍：六路事件交错进来，流水仍应是「一人一条、按名单排」，
+    # 而不是两条互相覆盖或按谁先回话排。
+    slog2 = srv_step.StepLog()
+    ex.llmclient.chat_text = slow_chat
+    ex.llmclient.available = lambda: True
+    try:
+        ex.interpret(
+            {"question": "经济民生怎么样", "metric_names": [], "facts": []},
+            ["livelihood", "economy"],
+            model_ref="fake/x",
+            on_step=lambda n, d: slog2.feed({"type": n, **d}),
+        )
+    finally:
+        ex.llmclient.chat_text = old_chat_c
+        ex.llmclient.available = old_avail_c
+    slog2.close_open()
+    check(
+        "并发后一人一条流水",
+        [i["x"]["name"] for i in slog2.items] == [label["livelihood"], label["economy"]],
+        str([i["x"] for i in slog2.items]),
+    )
+    check(
+        "并发后没有挂在「进行中」的步骤",
+        all(i.get("ms") is not None and i.get("ok") is True for i in slog2.items),
+        str(slog2.items),
+    )
+
+
+
 
     # 落库裁剪：专家解读要能回放，但不能把 model/model_ref 一起塞进 chats.json
     kept = ex.to_meta(
@@ -2026,7 +2289,13 @@ def test_experts() -> None:
     # 发了就是三次没人看的模型调用，而且用户会在「秘书团」名下看到三张参谋卡。
     cur_src = html.split("function currentExperts()")[1][:420]
     check("团模式不召唤参谋", 'if (!EXP.cur || EXP.cur === "__all") return [];' in cur_src, cur_src[:120])
-    check("再点一次可取消", "EXP.cur = !eid || EXP.cur === eid ? null : eid" in html, "")
+    # 「再点一次取消」仍然要是默认行为：加了 force 之后，开关逻辑退到 else 分支，
+    # 断言跟着按分支读，不能因为表达式前面多了个三元就当作它没了。
+    check(
+        "再点一次可取消",
+        "(!eid || EXP.cur === eid ? null : eid)" in html,
+        "",
+    )
     # 取消不能只有「再点一次」这一条 hidden 路径（只写在 item 的 title 里）。
     # 菜单最后必须有一行显式的、回到「不用参谋」的出口，否则看起来就是单选题。
     # 改版后这一行由 row() 生成，data-eid 传空、cls 传 "none"。
@@ -2089,6 +2358,24 @@ def test_experts() -> None:
     # 卡上不贴「收口」这类内部叫法：卡头写着「总参谋」、位置在最前，够认了。
     # 反过来钉一句，是因为「加个标签说明一下」看起来总是更清楚，很容易被再加回来。
     check("参谋卡不挂「收口」字标", 'content:"收口"' not in html, "")
+
+    # 「就这句追问」：卡片是终点还是入口，差别就在这颗入口上。
+    # 钉四件事：
+    #   1. 真说了话的卡才有入口（跳过/失败的挂上去，点完只会得到「本轮没说什么」）；
+    #   2. 切换必须是**强制选中**，不能走「再点一次就取消」那条开关逻辑；
+    #   3. 输入框里已有半句话时不覆盖（用户正在打的东西比这次点击重要）；
+    #   4. 预填的引导语要能被后端的接续判据认出来 —— 两边文案各写一份，
+    #      哪天前端改成「关于刚才那段」，参谋那边就再也接不上了。
+    check("参谋卡有追问入口", 'data-evask="${esc(v.id)}"' in html, "")
+    check("只给说过话的卡", "v.ok && v.text" in html and "ev-foot" in html, "")
+    check("追问是强制选中，不是开关", "selectExpert(eid, true)" in html, "")
+    check("输入框非空不覆盖", "if (q.value.trim())" in html, "")
+    check(
+        "引导语能被后端判成追问",
+        "就上面「${name}」说的这点，" in html and "上面" in ex._FOLLOWUP_HINT.pattern,
+        ex._FOLLOWUP_HINT.pattern,
+    )
+    check("复制回答时不带追问入口", ".ev-fold, .ev-foot" in html, "")
 
 
 def test_meeting() -> None:

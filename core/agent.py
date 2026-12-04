@@ -1790,6 +1790,7 @@ def run(
     question: str,
     *,
     history: list[dict[str, Any]] | None = None,
+    recall: list[dict[str, Any]] | None = None,
     model_ref: str | None = None,
     person_id: str | None = None,
     expert_ids: list[str] | None = None,
@@ -2056,6 +2057,7 @@ def run(
                 check=check,
                 history=history,
                 materials=materials,
+                recall=recall,
             )
             if degraded:
                 done["degraded"] = degraded
@@ -2244,6 +2246,7 @@ def run(
             question=question,
             person_id=person_id,
             records=_records_digest(parts),
+            recall=recall,
         )
     return None
 
@@ -2323,6 +2326,7 @@ def _finish(
     check: Any,
     history: list[dict[str, Any]] | None = None,
     materials: str = "",
+    recall: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """收口前最后一道：核对正文里的每个数字，能对上才用。"""
     payload = _audit_payload(parts, history, question, materials=materials)
@@ -2423,6 +2427,7 @@ def _finish(
             question=question,
             person_id=person_id,
             records=_records_digest(parts),
+            recall=recall,
         )
     return result
 
@@ -2437,6 +2442,7 @@ def _attach_experts(
     question: str,
     person_id: str | None,
     records: str = "",
+    recall: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """给一份已经成形的答案配参谋解读。参谋失败不影响答案本身。
 
@@ -2447,6 +2453,9 @@ def _attach_experts(
 
     `records` 见 `_records_digest`：没有指标的那类问题（民情焦点、督办台账）全靠它，
     否则六位参谋只会回「没有可用数值」。
+
+    `recall` 是同一会话最近几轮（`chat.recall`）。参谋这一层本来没有对话记忆，
+    追问「那第二件呢」时它只能当新问题答；正文那边有 history，参谋只有本轮数值。
     """
     if not expert_ids:
         return result
@@ -2459,6 +2468,7 @@ def _attach_experts(
             model_ref,
             on_step=on_step,
             records=records,
+            recall=recall,
             refs_by_expert=ask_mod._expert_refs(  # noqa: SLF001 域检索只有一份实现
                 question, result, person_id, expert_ids
             ),

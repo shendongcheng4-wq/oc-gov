@@ -895,6 +895,7 @@ def ask(
     codes: list[str] | None = None,
     period: str | None = None,
     want: str | None = None,
+    recall: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """`attachments` 是本轮用户上传的纯文本材料（已裁剪）。
 
@@ -906,6 +907,10 @@ def ask(
     agent 已经把「查哪个指标、哪一期、要什么口径」定好了，这里只需要照办取数并
     装配出处。再让模型翻译一遍「2026年7月工业增加值增速」纯属多一次可能出错的
     往返，而且会把 agent 已经确认过的期次改掉。
+
+    `recall` 是同一会话最近几轮（`chat.recall`），只给参谋层用：参谋要接住
+    「那第二件呢」，需要上一轮问过哪些指标、自己当时说了什么。它不进正文，
+    也不改取数 —— 参谋只能补「怎么看」这条线没动。
     """
     def check() -> None:
         # 停止信号只在这里判：分发阶段提示的那一处是整条流水线的唯一收窄口，
@@ -931,6 +936,7 @@ def ask(
                 period=period,
                 want=want,
                 team=team,
+                recall=recall,
             )
             # 降级信息要跟着答案一起走：落库、回放、界面上都得看得见。
             # 只在实时那一条路径上提示的话，刷新一下就好像什么都没发生过。
@@ -1028,6 +1034,7 @@ def ask(
                     model_ref,
                     on_step=step,
                     refs_by_expert=_expert_refs(question, result, person_id, expert_ids),
+                    recall=recall,
                 )
         except TurnCancelled as exc:
             exc.usage = llmclient.summarize(usage_sink)
@@ -1055,6 +1062,7 @@ def _ask_impl(
     period: str | None = None,
     want: str | None = None,
     team: bool = False,
+    recall: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """`out` 是给调用方传回附加信息的口子（目前只放 degraded）。
 
