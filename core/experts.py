@@ -722,7 +722,7 @@ def _remove_missing_md(kept_ids: list[str]) -> None:
 
 # 落库时只保留回放要用的字段：回看历史不需要知道「是谁算的」，
 # 存 model/model_ref 只会让 chats.json 白白变胖。
-META_KEYS = ("id", "name", "avatar", "brief", "focus", "ok", "text", "why", "note", "refs", "skipped")
+META_KEYS = ("id", "name", "avatar", "brief", "focus", "ok", "text", "why", "note", "refs", "skipped", "action")
 
 # 依据条目只存「哪一条」，不存正文：正文有几百字，而回放只需要显示
 # 「参谋当时看了哪几条」并支持点击跳转。ref 留着，前端据此跳回台账或会议记录。
@@ -829,23 +829,26 @@ def _refs_block(refs: list[dict[str, Any]] | None) -> str:
     模型会以为自己漏看了什么，反而更爱凭印象补一句。
     """
     rows = list(refs or [])
-    records = [r for r in rows if r.get("kind") != "doc"]
-    docs = [r for r in rows if r.get("kind") == "doc"]
+    # 编号是给「建议动作」指认条目用的（见 `_ACTION_HINT`）。小模型照抄一串
+    # `kind:id` 会抄错，抄 [2] 几乎不会错；而且编号短，不占 prompt 的篇幅。
+    numbered = list(enumerate(rows, 1))
+    records = [(n, r) for n, r in numbered if r.get("kind") != "doc"]
+    docs = [(n, r) for n, r in numbered if r.get("kind") == "doc"]
     if not records and not docs:
         return "可参考的记录：本域内没有相关记录（只凭上面的指标信号判断，不要推测具体事项）。"
 
-    def one(r: dict[str, Any]) -> str:
+    def one(n: int, r: dict[str, Any]) -> str:
         body = str(r.get("quote") or r.get("text") or "").strip()
         if len(body) > REF_CHARS:
             body = body[:REF_CHARS] + "…"
         src = r.get("source") or {}
         dept = str(src.get("department") or "").strip() or "—"
-        return f"- 〔{r.get('kind_label') or '记录'}〕{r.get('title')}（{dept}）：{body}"
+        return f"- [{n}]〔{r.get('kind_label') or '记录'}〕{r.get('title')}（{dept}）：{body}"
 
     lines: list[str] = []
     if records:
         lines.append("可参考的记录（原文摘录，其中带数字；你可以据此判断好坏，但不得复述那些数字）：")
-        lines.extend(one(r) for r in records)
+        lines.extend(one(n, r) for n, r in records)
     if docs:
         if records:
             lines.append("")
@@ -856,8 +859,100 @@ def _refs_block(refs: list[dict[str, Any]] | None) -> str:
             "可参考的政策原文（只借要求与方向。这段原文里的数字 —— 目标值、比例、年份、"
             "期限 —— 一个都不要写进你的话里；要提目标就说「文件提出的目标」，把数留在原文）："
         )
-        lines.extend(one(r) for r in docs)
+        lines.extend(one(n, r) for n, r in docs)
     return "\n".join(lines)
+
+
+# 「建议动作」：正文之外再要一行机器可读的，前端据此画「去台账看 / 交秘书团拟办」。
+#
+# 为什么不让它写进正文、再从前端正则里抠 —— 四句话里那句动作是给人读的，
+# 抠出来的永远是「请专班在 11 月底前把未验收的 5 项逐项列出时点」这种长句，
+# 前端还要猜单位、猜事项、猜时限。多要一行 JSON，解析和解法都在服务端做完，
+# 卡片只管画。
+#
+# target 用**依据编号**而不是 id：小模型照抄 `oversight:2026-0033` 会抄错一位，
+# 抄 `[2]` 几乎不会错；而且编号短，不占 prompt 篇幅。填错的编号由 `_parse_action`
+# 直接丢掉 —— 宁可这颗按钮不出现，也不能让它指向一条参谋其实没看过的记录。
+_ACTION_HINT = (
+    "最后另起一行，只写这一行，格式固定（不要加解释，不要用代码块）：\n"
+    '【动作】{"text":"找哪个单位、看什么","target":"1","due":"11月底前"}\n'
+    "text 写你上面那条动作本身，一句话；target 填「可参考的记录」前面的编号，"
+    "没有对应的就填空串；due 填时限，没有也填空串。"
+)
+
+_ACTION_LINE = re.compile(r"^[ \t]*【动作】[ \t]*(.*)$", re.M)
+_ACTION_FIELD = re.compile(r'"(text|target|due)"\s*:\s*"([^"]*)"')
+
+
+def _split_action(text: str) -> tuple[str, str]:
+    """把【动作】那一行从正文里切走，返回 `(正文, 那一行的内容)`。
+
+    切走再校验，而不是先校验再切：那一行里有 `{"target":"1"}` 这种数字，
+    整段丢进数字闸会被判成「无法溯源的数字」，连正文一起作废 —— 一条格式
+    正确的动作反而害了整张卡。切走之后正文按原规则过闸，动作单独过一遍。
+    """
+    marks = list(_ACTION_LINE.finditer(text))
+    if not marks:
+        return text, ""
+    last = marks[-1]
+    body = (text[: last.start()] + text[last.end() :]).strip()
+    return body or text[: last.start()].strip(), last.group(1).strip()
+
+
+def _parse_action(
+    raw: str,
+    refs: list[dict[str, Any]] | None,
+    result: dict[str, Any],
+    allow: set[float] | None,
+    titles: list[str],
+) -> dict[str, Any] | None:
+    """把【动作】那一行解析成 `{text, due?, ref?, title?}`，不合格就返回 None。
+
+    三种不合格都**静默丢掉**，不写 note：正文里已经有那条动作（提示词第 4 条
+    要求的），卡上少一颗按钮比多一行「动作没解析出来」有用得多。
+    """
+    src = (raw or "").strip()
+    if not src:
+        return None
+    # 模型偶尔还是会给 ```json 围栏，剥掉再解析
+    src = src.strip("`").strip()
+    if src.lower().startswith("json"):
+        src = src[4:].strip()
+    data: dict[str, Any] = {}
+    try:
+        got = json.loads(src)
+        if isinstance(got, dict):
+            data = got
+    except (ValueError, TypeError):
+        # 解析不了就按字段抠。模型把中文引号写成花括号、或多给一个逗号都见过；
+        # 只要 text 抠得出来，这颗按钮就还有用。
+        data = {k: v for k, v in _ACTION_FIELD.findall(src)}
+
+    text = str(data.get("text") or "").strip()
+    if not text:
+        return None
+    text = text[:80]
+    # 动作句同样要过数字闸：它是给人看的，不能因为「在结构化字段里」就免检。
+    # 未来时限（「11月底前」）不算报数，这条在 numgate 里已经放行。
+    if not numgate.audit(text, result, extra=allow, extra_literals=titles)["ok"]:
+        return None
+
+    out: dict[str, Any] = {"text": text}
+    due = str(data.get("due") or "").strip()
+    if due:
+        out["due"] = due[:20]
+
+    target = str(data.get("target") or "").strip().strip("[]")
+    if target.isdigit():
+        i = int(target)
+        rows = list(refs or [])
+        if 1 <= i <= len(rows):
+            row = rows[i - 1]
+            ref = row.get("ref")
+            if isinstance(ref, dict) and (ref.get("id") or ref.get("kb_id")):
+                out["ref"] = dict(ref)
+                out["title"] = str(row.get("title") or "")
+    return out
 
 
 # 「这一问是不是接着上一轮问的」——只在明显时才把上一轮摆给参谋。
@@ -1069,16 +1164,17 @@ def _interpret_one(
         return view
 
     text = str((resp.get("text") or "")).strip()
+    prose, action_raw = _split_action(text)
     view["model"] = resp.get("model")
     view["model_ref"] = resp.get("model_ref")
-    if not text:
+    titles = [str(r.get("title") or "") for r in (refs or [])]
+    if not prose:
         view["why"] = "模型没有给出内容。"
     else:
-        titles = [str(r.get("title") or "") for r in (refs or [])]
-        gate = numgate.audit(text, result, extra=allow, extra_literals=titles)
+        gate = numgate.audit(prose, result, extra=allow, extra_literals=titles)
         if gate["ok"]:
             view["ok"] = True
-            view["text"] = text[:400]
+            view["text"] = prose[:400]
             if gate["computed"]:
                 # 让界面能标出「这段里有推算」，并可展开看算式
                 view["computed"] = gate["computed"][:4]
@@ -1086,7 +1182,7 @@ def _interpret_one(
             # 整段过不了就先逐句救一次：建议句通常不含数，没道理跟着违规句一起丢。
             # 门槛放到 10 字 —— 四句话里能留下一句动作，就比整段空着有用。
             # 留下的句子仍然逐句过闸，底线没变：每个数都追得到来源。
-            salvaged = numgate.salvage(text, result, extra=allow, extra_literals=titles, min_chars=10)
+            salvaged = numgate.salvage(prose, result, extra=allow, extra_literals=titles, min_chars=10)
             if salvaged:
                 kept, dropped = salvaged
                 bad = "、".join(str(x) for x in gate["bad"][:3])
@@ -1106,6 +1202,12 @@ def _interpret_one(
                 view["why"] = f"解读里的数字无法溯源（{bad}），已丢弃；数值以指标接口为准。"
                 # 原文留一份：用户问「为什么丢了」时能自己看，否则只剩一句「已丢弃」
                 view["discarded"] = text[:1200]
+    # 动作只在正文站得住时才挂：正文整段被判掉，那几行依据也就不作数了，
+    # 留一颗「去台账看」的按钮反而像是系统在替它背书。
+    if view["ok"]:
+        action = _parse_action(action_raw, refs, result, allow, titles)
+        if action:
+            view["action"] = action
     return view
 
 
@@ -1256,7 +1358,7 @@ def interpret(
             + [_numbers_block(result)]
             + ([past] if past else [])
             + extra
-            + [ref_block, "按你的角色说四句话以内。"]
+            + [ref_block, "按你的角色说四句话以内。", _ACTION_HINT]
         )
         view = _interpret_one(expert, user_content, result, model_ref, refs, allow=one_allow)
         emit("end", expert, i, view["ok"])

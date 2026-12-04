@@ -35,7 +35,7 @@
   --surface:#fff; --surface-2:#fbfcfe; --surface-3:#f1f4f9; --hover:#f7faff;
   --shadow:0 12px 34px rgba(12,28,56,.2);
   /* 第二轮补齐：语义面 / 悬停加深 / 浅边框 / 圆形底 / 滚动条 / 暖底文字 */
-  --surface-4:#f7f9fc; --hover-2:#dbe8fd; --line-3:var(--line-3);
+  --surface-4:#f7f9fc; --hover-2:#dbe8fd; --line-3:#d5dfee;
   --chip-bg:#dfe8fb; --disabled:#b9c8dd; --thumb:#d7dfea;
   --warn-ink:#8a6a30; --ink-3:#4a5b75;
 }
@@ -786,6 +786,15 @@ html.ask-fold .ask-rail{display:flex}
    没有这个入口 —— 卡片能不能追问，用户得看得见一次才记得住。 */
 .ev:hover .ev-ask{color:var(--muted)}
 .ev-ask:hover{color:var(--brand);text-decoration:underline}
+/* 建议动作：参谋说的「找哪个单位、看什么、什么时候之前」，在这里落成一步。
+   不用实心按钮 —— 一张卡已经有正文和依据，再摆两颗按钮就成了操作面板，
+   「他在说什么」会退成次要信息。一行字 + 两个链接，hover 才亮。 */
+.ev-act{margin-top:6px;padding-top:6px;border-top:1px dashed var(--line);display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 10px}
+.ev-act-x{font-size:11px;line-height:1.65;color:var(--ink-2)}
+.ev-act-x b{font-weight:600;color:var(--ink)}
+.ev-act-x i{font-style:normal;font-size:10px;color:var(--faint);margin-left:5px}
+.ev-act-b{font:inherit;font-size:10.5px;line-height:1.6;color:var(--brand);background:none;border:0;padding:0;cursor:pointer}
+.ev-act-b:hover{text-decoration:underline}
 .ev.off{background:var(--surface-2);border-style:dashed}
 .ev.off p{color:var(--faint);font-size:11px}
 /* 「这事不归他管」和「模型没给出来」是两回事：前者是正常结果，后者是故障。
@@ -6253,6 +6262,29 @@ function aiBubble(r, ref) {
     const refLine = !hasRefs
       ? ""
       : `<div class="ev-refs">依据：${refItems || "本域内暂无记录，只按方向信号判断"}</div>`;
+    /* 建议动作。后端把「该找谁、看什么、什么时候之前」拆成了 {text,due,ref}，
+       这里才有得点：`ref` 只能指向参谋当时真读过的那几条（服务端按编号校验过，
+       编的编号直接丢掉），所以「去台账看」不会点开一条它没看过的记录。
+       拟办一律交给秘书团 —— 单选参谋本来就没有交办权，这里只把人和话摆好，
+       发令仍要用户自己按发送、再在拟办卡上按下发。 */
+    const act = v.action && v.action.text ? v.action : null;
+    const aref = (act && act.ref) || {};
+    let actKey = "";
+    if (aref.type === "oversight" || aref.type === "meeting") actKey = `${aref.type}:${aref.id}`;
+    else if (aref.type === "doc" && aref.kb_id) actKey = `doc:${aref.kb_id}:${aref.id}`;
+    const actGo = aref.type === "oversight" ? "去台账看" : aref.type === "meeting" ? "看会议记录" : "看原文";
+    // 模型可能写「11月底」也可能写「11月底前」，统一成一个「…前」，不然会出「前前」
+    const dueTxt = act && act.due ? (/前$/.test(act.due) ? act.due : act.due + "前") : "";
+    const actGoBtn = actKey
+      ? `<button type="button" class="ev-act-b" data-kbref="${esc(actKey)}" data-kbtitle="${esc(act.title || "")}">${actGo}</button>`
+      : "";
+    const actBlock = act
+      ? `<div class="ev-act">
+          <span class="ev-act-x"><b>建议</b> ${esc(act.text)}${dueTxt ? `<i>（${esc(dueTxt)}）</i>` : ""}</span>
+          ${actGoBtn}
+          <button type="button" class="ev-act-b" data-evplan="${esc(act.text)}" data-evtask="${esc(act.title || "")}" data-evdue="${esc(act.due || "")}">交秘书团拟办</button>
+        </div>`
+      : "";
     return {
       id: v.id,
       ok: !!v.ok,
@@ -6263,6 +6295,7 @@ function aiBubble(r, ref) {
       <p>${esc(v.ok ? v.text : v.why || "未给出解读")}</p>
       ${v.note ? `<div class="ev-note">${esc(v.note)}</div>` : ""}
       ${refLine}
+      ${actBlock}
       ${
         // 只有真说了话的卡才给入口。跳过/失败的那几张没有可追问的内容，
         // 挂一颗按钮上去，点完只会得到一句「本轮没说什么」。
@@ -6702,6 +6735,32 @@ function askExpertAgain(eid, name) {
   q.dispatchEvent(new Event("input", { bubbles: true }));
   q.focus();
   try { q.setSelectionRange(lead.length, lead.length); } catch (e) { /* 老浏览器 */ }
+}
+
+/* 「交秘书团拟办」：参谋只到「建议」为止，发令这一步仍然要人点头。
+   单选参谋本来就没有交办权（见 EXP 的 hint），所以这里**不做任何写入**，
+   只把人和话摆好：切到 AI秘书团、把动作连同它指的那条事项写进输入框。
+   用户按下发送，秘书团照常出拟办卡，单位、时限、权限在那里统一校验 ——
+   等于多一道确认，而这正是「参谋说话、秘书办事」的分界。
+   输入框已经有半句话时同样不覆盖，只切人并提示一句。 */
+function evDraftDirective(text, task, due) {
+  const body = String(text || "").trim();
+  if (!body) return;
+  selectExpert("__all", true);
+  const q = $("#q");
+  if (!q) return;
+  if (q.value.trim()) {
+    toast("已切到 AI秘书团，把要交办的事写进输入框就行");
+    return;
+  }
+  const lead = task ? `把「${task}」交办下去：` : "拟一条指示：";
+  const tail = due ? `，${/前$/.test(due) ? due : due + "前"}办完` : "";
+  q.value = `${lead}${body}${tail}`;
+  // 和追问一样：必须派发 input，草稿和斜杠层都靠它
+  q.dispatchEvent(new Event("input", { bubbles: true }));
+  q.focus();
+  try { q.setSelectionRange(q.value.length, q.value.length); } catch (e) { /* 老浏览器 */ }
+  toast("已切到 AI秘书团，发送后出拟办卡");
 }
 
 function closeExpertMenu() {
@@ -7401,7 +7460,7 @@ function copyBubble(el) {
   // 展开过的照原样带上 —— 所见即所得。
   // `.ev-foot` 是参谋卡上的「就这句追问」：复制出去的是内容，不是操作项。
   // 留在剪贴板里，粘到微信上会变成一句没人能点的灰字。
-  clone.querySelectorAll(".trace, .trace-fold, .steps, .steps-fold, .ai-usage, .fail-ops, .ev-fold, .ev-foot").forEach((n) => n.remove());
+  clone.querySelectorAll(".trace, .trace-fold, .steps, .steps-fold, .ai-usage, .fail-ops, .ev-fold, .ev-foot, .ev-act").forEach((n) => n.remove());
   const text = (clone.innerText || "").trim();
   if (!text) return;
   copyText(text).then(
@@ -15399,6 +15458,14 @@ document.addEventListener("click", (e) => {
   }
 
   // 知识库条目：事项跳台账详情，会议跳会议记录
+  // 参谋卡「建议动作」里的「交秘书团拟办」：只切人 + 预填，不做写入。
+  // 排在 kbref 之前 —— 同一行里还可能有一颗「去台账看」，先认按钮。
+  const evplan = e.target.closest("[data-evplan]");
+  if (evplan) {
+    e.preventDefault();
+    return evDraftDirective(evplan.dataset.evplan, evplan.dataset.evtask || "", evplan.dataset.evdue || "");
+  }
+
   const kbref = e.target.closest("[data-kbref]");
   if (kbref) {
     const [type, ...rest] = kbref.dataset.kbref.split(":");

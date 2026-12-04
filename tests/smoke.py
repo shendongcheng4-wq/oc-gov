@@ -1711,6 +1711,71 @@ def test_experts() -> None:
     check("无数字的解读正常产出", v["ok"] is True, str(v)[:80])
     check("解读带依据条目", bool(v.get("refs")), str(v.get("refs"))[:80])
     check("依据只留回放字段", all(set(r) == set(ex.REF_META_KEYS) for r in v["refs"]), str(v["refs"])[:80])
+    # ---- 建议动作：正文之外那一行机器可读的 ----
+    #
+    # 四句话里那句动作是给人读的，前端抠不出来单位/事项/时限。多要一行
+    # 【动作】{json}，解析和校验都在服务端：target 必须是这位参谋**真读过**的
+    # 那几条（按编号指认），编的编号直接丢；动作句自己也过数字闸。
+    refs_act = [
+        {"kind": "oversight", "kind_label": "督办", "id": "DB-1", "title": "高铁东站周边路网改造",
+         "ref": {"type": "oversight", "id": "DB-1"}, "text": "未验收"},
+        {"kind": "meeting", "kind_label": "会议", "id": "M-1", "title": "市政府第14次常务会议",
+         "ref": {"type": "meeting", "id": "M-1"}, "text": "要求加强巡查"},
+    ]
+    blk = ex._refs_block(refs_act)
+    check("依据带编号", "- [1]〔督办〕" in blk and "- [2]〔会议〕" in blk, blk[:60])
+
+    raw_act = (
+        "结论偏弱。请专班在 11 月底前把未验收项列出来。\n"
+        '【动作】{"text":"找专班核未验收清单","target":"1","due":"11月底前"}'
+    )
+    prose, act_raw = ex._split_action(raw_act)
+    check("动作行从正文里切走", "【动作】" not in prose and "未验收项列出来" in prose, prose[:60])
+    got = ex._parse_action(act_raw, refs_act, {"facts": []}, None, [])
+    check(
+        "动作解析出文本/时限/条目",
+        bool(got) and got["text"] == "找专班核未验收清单" and got.get("due") == "11月底前"
+        and (got.get("ref") or {}).get("id") == "DB-1" and got.get("title") == "高铁东站周边路网改造",
+        str(got),
+    )
+    # 编号越界 = 它指的条目并不在它读过的记录里。宁可这颗按钮不出现，
+    # 也不能让它指向一条参谋没看过的记录。
+    off = ex._parse_action('{"text":"找专班核一下","target":"9"}', refs_act, {"facts": []}, None, [])
+    check("越界编号只丢按钮不丢建议", bool(off) and "ref" not in off, str(off))
+    bad_num = ex._parse_action('{"text":"完成 40 项验收"}', refs_act, {"facts": []}, None, [])
+    check("动作句也要过数字闸", bad_num is None, str(bad_num))
+    broken = ex._parse_action('{"text":"找专班核一下","target":1,"due":"11月底",}', refs_act, {"facts": []}, None, [])
+    check("JSON 写坏也抠得出文本", bool(broken) and broken["text"] == "找专班核一下", str(broken))
+    check("没有 text 就不算动作", ex._parse_action('{"target":"1"}', refs_act, {"facts": []}, None, []) is None, "")
+
+    old_chat_act = ex.llmclient.chat_text
+    old_avail_act = ex.llmclient.available
+
+    def _with_action(*a, **k):
+        return {
+            "text": "结论偏弱，建议盯住验收。\n" + '【动作】{"text":"找专班核未验收清单","target":"1","due":"11月底"}',
+            "model": "stub",
+        }
+
+    ex.llmclient.available = lambda: True
+    ex.llmclient.chat_text = _with_action
+    try:
+        va = ex.interpret(
+            {"question": "验收进度怎么样", "metric_names": [], "facts": []},
+            ["economy"],
+            refs_by_expert={"economy": refs_act},
+        )[0]
+    finally:
+        ex.llmclient.chat_text = old_chat_act
+        ex.llmclient.available = old_avail_act
+    check("卡片上带着结构化动作", (va.get("action") or {}).get("ref", {}).get("id") == "DB-1", str(va)[:120])
+    check("正文里不留动作行", "【动作】" not in (va.get("text") or ""), (va.get("text") or "")[:60])
+    check(
+        "落库保留动作（回放要能重新画按钮）",
+        (ex.to_meta([va])[0].get("action") or {}).get("text") == "找专班核未验收清单",
+        str(ex.to_meta([va])[:1])[:120],
+    )
+
     # 域内没记录时不能省掉这一段：省了模型会以为自己漏看了什么，反而更爱编
     check(
         "空域也明写没有记录",
@@ -2035,10 +2100,18 @@ def test_experts() -> None:
                 ],
                 "model": "deepseek-flash",
                 "model_ref": "deepseek/deepseek-chat",
+                # 动作是可选字段：这一版参谋没给，落库也不该凭空补一个
+                "action": {
+                    "text": "找专班核未验收清单",
+                    "due": "11月底",
+                    "ref": {"type": "oversight", "id": "DB-1"},
+                    "title": "高铁东站周边路网改造",
+                },
             }
         ]
     )
     check("落库保留全部回放字段", set(kept[0]) == set(ex.META_KEYS), str(kept[0]))
+    check("动作随解读一起落库", (kept[0].get("action") or {}).get("text") == "找专班核未验收清单", str(kept[0])[:120])
     check("落库丢掉模型细节", "model" not in kept[0] and "model_ref" not in kept[0], str(kept[0]))
     check("依据随解读一起落库", len(kept[0].get("refs") or []) == 1, str(kept[0].get("refs"))[:80])
     check("无解读时裁成空列表", ex.to_meta(None) == [] and ex.to_meta([]) == [], "")
@@ -2376,6 +2449,17 @@ def test_experts() -> None:
         ex._FOLLOWUP_HINT.pattern,
     )
     check("复制回答时不带追问入口", ".ev-fold, .ev-foot" in html, "")
+
+    # 「建议动作」：正文说的那句动作，在这里落成可以点的一步。钉四件事：
+    #   1. 按钮只在后端给了 action 时才画（没解析出动作就保持原样）；
+    #   2. 「去台账看」复用 data-kbref 那条委托，而不是另写一套跳转；
+    #   3. 「拟办」只切人 + 预填，**不做写入** —— 单选参谋没有交办权；
+    #   4. 复制回答时摘掉这一行（按钮不是内容）。
+    check("有动作才画那一行", 'v.action && v.action.text' in html and 'class="ev-act"' in html, "")
+    check("去台账看走已有的委托", 'data-kbref="${esc(actKey)}"' in html, "")
+    check("拟办是交给秘书团的入口", "evDraftDirective" in html and 'selectExpert("__all", true)' in html, "")
+    check("拟办按钮带原话与事项", 'data-evplan="${esc(act.text)}"' in html and "data-evtask=" in html, "")
+    check("复制回答时不带动作行", ".ev-act" in html, "")
 
 
 def test_meeting() -> None:
