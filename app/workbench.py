@@ -65,7 +65,7 @@ def _fmt_yoy(result: dict[str, Any]) -> tuple[str, str, str]:
         return "同比 —", "flat", ""
     sign = "+" if delta >= 0 else ""
     tone = "up" if delta > 0 else ("down" if delta < 0 else "flat")
-    return f"同比 {sign}{delta} pct", tone, "较上年同期的百分点变化"
+    return f"同比 {sign}{delta} 个百分点", tone, "较上年同期的百分点变化"
 
 
 def _target_note(result: dict[str, Any]) -> str | None:
@@ -307,20 +307,20 @@ def _bench_point(
     custom = _customized(key, rule)
 
     if mode == cr.BENCH_PROGRESS:
-        return float(elapsed), f"时序 {elapsed:.0f}%"
+        return float(elapsed), f"时间进度 {elapsed:.0f}%"
 
     if mode == cr.BENCH_TARGET:
         if key == "economy":
             # 只有增速轴要真去取年度目标；完成率轴上的「年度目标」恒等于 100%
             if target is None:
                 return None
-            return float(target), f"目标 {target:g}%"
-        return 100.0, "年度目标 100%"
+            return float(target), f"全年目标 {target:g}%"
+        return 100.0, "全年目标 100%"
 
     if not isinstance(rule.get("bench_value"), (int, float)) or isinstance(rule.get("bench_value"), bool):
         return None  # 自定义基准没有值：交给调用方退回默认规则，不拿 0 去比
     value = float(rule["bench_value"])
-    word = "自定" if custom else meta["bench_word"]
+    word = "自定线" if custom else meta["bench_word"]
     return value, f"{word} {value:g}%"
 
 
@@ -332,10 +332,16 @@ def _why_with_rule(why: str, key: str, rule: dict[str, Any], bench_label: str) -
     """
     if not _customized(key, rule):
         return why
-    return (
-        f"{why}（自定阈值：基准 {bench_label}，"
-        f"落后超 {rule['watch_gap']:g} pct 关注、超 {rule['warn_gap']:g} pct 预警）"
+    # 关注线是 0（默认）时不再解释「落后超 0 个百分点关注」—— 那句话读起来像
+    # 门槛设错了。0 的意思就是「低于这条线就记关注」，直接这么说。
+    # 措辞跟着气泡走：对照 / 这条线 / 个百分点，不出现「基准」「pct」。
+    watch = float(rule["watch_gap"])
+    tail = (
+        f"落后超 {watch:g} 个百分点记关注、"
+        if watch
+        else "低于这条线记关注、"
     )
+    return f"{why}（自定阈值：对照{bench_label}，{tail}落后超 {rule['warn_gap']:g} 个百分点记预警）"
 
 
 def _board(
@@ -427,7 +433,7 @@ def boards() -> list[dict[str, Any]]:
         # 指标字典漏配 target：退回时序进度，至少还在按一个说得通的基准判。
         # 不能拿 0 顶 —— 那会把每一期都判成「超额完成」，页面还一脸正常。
         rule = {**cr.DEFAULT_RULES["economy"], "bench": cr.BENCH_PROGRESS}
-        got = (float(elapsed), f"时序 {elapsed:.0f}%")
+        got = (float(elapsed), f"时间进度 {elapsed:.0f}%")
     bench, bench_lbl = got
     over = round(gy["value"] - bench, 2)
     rate = gy["value"] / bench * 100 if bench else 0.0
@@ -437,8 +443,8 @@ def boards() -> list[dict[str, Any]]:
     )
     st, tone = _status_by_gap(over, rule["watch_gap"], rule["warn_gap"])
     why = (
-        f"{gy['period_label']}当月增速 {gy['value']:g}%，{bench_lbl}，"
-        f"{'高于' if over >= 0 else '低于'}基准 {abs(over):g} pct（达标度 {rate:.0f}%）"
+        f"{gy['period_label']}当月增速 {gy['value']:g}%，对照{bench_lbl}，"
+        f"{'高' if over >= 0 else '低'} {abs(over):g} 个百分点（达标度 {rate:.0f}%）"
     )
     out.append(
         _board(
@@ -471,14 +477,15 @@ def boards() -> list[dict[str, Any]]:
     bar = _pct_bar(
         "完成率", rate, bench, bench_lbl,
         note=f"已完成年度目标 {rate:.0f}%，{bench_lbl}，"
-             f"{'快' if gap >= 0 else '慢'} {abs(gap):.1f} pct",
+             f"{'快' if gap >= 0 else '慢'} {abs(gap):.1f} 个百分点",
     )
     st, tone = _status_by_gap(gap, rule["watch_gap"], rule["warn_gap"])
     why = (
-        f"年度目标 {tgt} 个，已完成 {inv['value']} 个（{rate:.1f}%），{span_txt}时序进度 {elapsed:.0f}%"
+        f"年度目标 {tgt} 个，已完成 {inv['value']} 个（{rate:.1f}%），{span_txt}时间进度 {elapsed:.0f}%，"
+        f"{'超出' if gap >= 0 else '落后'} {abs(gap):g} 个百分点"
         if rule["bench"] == cr.BENCH_PROGRESS
         else f"年度目标 {tgt} 个，已完成 {inv['value']} 个（{rate:.1f}%），"
-             f"{'超出' if gap >= 0 else '落后'}{bench_lbl} {abs(gap):g} pct"
+             f"{'超出' if gap >= 0 else '落后'}{bench_lbl} 的 {abs(gap):g} 个百分点"
     )
     out.append(
         _board(
@@ -508,12 +515,12 @@ def boards() -> list[dict[str, Any]]:
     bar = _pct_bar(
         "完成率", fai["value"], bench, bench_lbl,
         note=f"年度投资完成率 {fai['value']:g}%，{bench_lbl}，"
-             f"{'快' if gap >= 0 else '慢'} {abs(gap):g} pct",
+             f"{'快' if gap >= 0 else '慢'} {abs(gap):g} 个百分点",
     )
     st, tone = _status_by_gap(gap, rule["watch_gap"], rule["warn_gap"])
     why = (
         f"累计完成率 {fai['value']:g}%，{'低于' if gap < 0 else '高于'}{bench_lbl} "
-        f"的 {abs(gap):g} pct（{span_txt}时序进度 {elapsed:.0f}%）"
+        f"的 {abs(gap):g} 个百分点（{span_txt}应完成 {elapsed:.0f}%）"
         + ("，滞后项目需跟进" if gap < 0 else "")
     )
     out.append(
@@ -545,12 +552,12 @@ def boards() -> list[dict[str, Any]]:
     bar = _pct_bar(
         "当期水平", tz["value"], bench, bench_lbl,
         note=f"按期办结率 {tz['value']:g}%，{bench_lbl}，"
-             f"{'高于' if gap >= 0 else '低于'} {abs(gap):g} pct",
+             f"{'高于' if gap >= 0 else '低于'} {abs(gap):g} 个百分点",
     )
     st, tone = _status_by_gap(gap, rule["watch_gap"], rule["warn_gap"])
     why = (
-        f"按期办结率 {tz['value']:g}%，{bench_lbl} 为判定基准"
-        + (f"，环比 {'+' if (mom or 0) >= 0 else ''}{mom} pct" if mom is not None else "")
+        f"按期办结率 {tz['value']:g}%，对照{bench_lbl}"
+        + (f"，环比 {'+' if (mom or 0) >= 0 else ''}{mom} 个百分点" if mom is not None else "")
     )
     out.append(
         _board(
@@ -582,14 +589,15 @@ def boards() -> list[dict[str, Any]]:
     bar = _pct_bar(
         "完成率", done_rate, bench, bench_lbl,
         note=f"已验收 {lv['value']}/{total} 项（{done_rate:.0f}%），{bench_lbl}，"
-             f"{'快' if gap >= 0 else '慢'} {abs(gap):g} pct",
+             f"{'快' if gap >= 0 else '慢'} {abs(gap):g} 个百分点",
     )
     st, tone = _status_by_gap(gap, rule["watch_gap"], rule["warn_gap"])
     why = (
-        f"年度 {total} 项，已验收 {lv['value']} 项（{done_rate:.0f}%），{span_txt}时序进度 {elapsed:.0f}%"
+        f"年度 {total} 项，已验收 {lv['value']} 项（{done_rate:.0f}%），{span_txt}时间进度 {elapsed:.0f}%，"
+        f"{'超出' if gap >= 0 else '落后'} {abs(gap):g} 个百分点"
         if rule["bench"] == cr.BENCH_PROGRESS
         else f"年度 {total} 项，已验收 {lv['value']} 项（{done_rate:.0f}%），"
-             f"{'超出' if gap >= 0 else '落后'}{bench_lbl} {abs(gap):g} pct"
+             f"{'超出' if gap >= 0 else '落后'}{bench_lbl} 的 {abs(gap):g} 个百分点"
     )
     out.append(
         _board(
@@ -638,8 +646,8 @@ def crossings(board_list: list[dict[str, Any]] | None = None) -> list[dict[str, 
                 "bench_label": b["rule"]["bench_label"],
                 "customized": b["rule"]["customized"],
                 "text": (
-                    f"{b['title']}低于{b['rule']['bench_label']} {amount:g} pct，"
-                    f"{'已越预警线' if crossed['level'] == '预警' else '已越关注线'}"
+                    f"{b['title']}低于{b['rule']['bench_label']} 的 {amount:g} 个百分点，"
+                    f"{'记预警' if crossed['level'] == '预警' else '记关注'}"
                 ),
             }
         )

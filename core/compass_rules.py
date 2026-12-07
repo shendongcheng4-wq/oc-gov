@@ -36,9 +36,9 @@ BENCH_PROGRESS = "progress"  # 时序进度（月份 / 12 × 100）
 BENCH_FIXED = "fixed"        # 自己填一条固定的线
 BENCH_MODES: tuple[str, ...] = (BENCH_TARGET, BENCH_PROGRESS, BENCH_FIXED)
 MODE_LABELS: dict[str, str] = {
-    BENCH_TARGET: "年度目标",
-    BENCH_PROGRESS: "时序进度",
-    BENCH_FIXED: "自定义基准",
+    BENCH_TARGET: "全年目标",
+    BENCH_PROGRESS: "时间进度",
+    BENCH_FIXED: "自己定一条线",
 }
 
 # 两条线允许的取值范围（单位：百分点）。
@@ -51,19 +51,19 @@ MAX_GAP = 50.0
 BOARDS: tuple[dict[str, Any], ...] = (
     {
         "key": "economy", "title": "经济运行", "code": "GY_VA_GROWTH",
-        "kind": "达标度", "unit": "%", "bench_word": "目标",
+        "kind": "达标度", "unit": "%", "bench_word": "全年目标",
         # 增速对目标：基准只能是年度目标或自定线，「时序进度」在这张卡上
         # 没有意义（增速本身不是完成率，不随月份摊薄）。
         "modes": (BENCH_TARGET, BENCH_FIXED),
     },
     {
         "key": "invest", "title": "招商引资", "code": "INVEST_SIGNED",
-        "kind": "完成率", "unit": "个", "bench_word": "时序",
+        "kind": "完成率", "unit": "个", "bench_word": "时间进度",
         "modes": (BENCH_PROGRESS, BENCH_TARGET, BENCH_FIXED),
     },
     {
         "key": "project", "title": "重大项目", "code": "FAI_PROGRESS",
-        "kind": "完成率", "unit": "%", "bench_word": "时序",
+        "kind": "完成率", "unit": "%", "bench_word": "时间进度",
         "modes": (BENCH_PROGRESS, BENCH_TARGET, BENCH_FIXED),
     },
     {
@@ -74,7 +74,7 @@ BOARDS: tuple[dict[str, Any], ...] = (
     },
     {
         "key": "livelihood", "title": "民生保障", "code": "LIVELIHOOD_DONE",
-        "kind": "完成率", "unit": "项", "bench_word": "时序",
+        "kind": "完成率", "unit": "项", "bench_word": "时间进度",
         "modes": (BENCH_PROGRESS, BENCH_TARGET, BENCH_FIXED),
     },
 )
@@ -87,6 +87,10 @@ DEFAULT_RULES: dict[str, dict[str, Any]] = {
     "society": {"bench": BENCH_FIXED, "bench_value": 95.0, "watch_gap": 0.0, "warn_gap": 3.0},
     "livelihood": {"bench": BENCH_PROGRESS, "bench_value": None, "watch_gap": 0.0, "warn_gap": 3.0},
 }
+
+# `watch_gap`（关注线）界面已不再让人填：0 就是「一落后就记关注」，五张卡从没
+# 被改成别的值，摆个 0 的输入框只会让人先问一句「0 是什么意思」。字段和两级判定
+# 都还在 —— 老数据照旧生效，脚本也还能按需写它；界面上只留「落后几个 pct 算预警」。
 
 # 默认值也必须守自己的校验：写错一条默认，整页判定都是错的，而且没人会去查。
 assert set(DEFAULT_RULES) == {b["key"] for b in BOARDS}, "默认规则与板块清单不一致"
@@ -166,16 +170,16 @@ def _clean_one(key: str, raw: Any, base: dict[str, Any]) -> tuple[dict[str, Any]
     bench = raw.get("bench", rule["bench"])
     if bench not in board["modes"]:
         allowed = "、".join(MODE_LABELS[m] for m in board["modes"])
-        return None, f"{board['title']}：基准只能是 {allowed}。"
+        return None, f"{board['title']}：跟什么比只能选 {allowed}。"
     rule["bench"] = bench
 
     if bench == BENCH_FIXED:
         value = raw.get("bench_value", rule.get("bench_value"))
         if not _is_num(value):
-            return None, f"{board['title']}：自定义基准要填一个数字。"
+            return None, f"{board['title']}：选了自己定一条线，得填一个数。"
         value = float(value)
         if not (0 < value <= 1000):
-            return None, f"{board['title']}：自定义基准要在 0—1000 之间。"
+            return None, f"{board['title']}：这条线要在 0—1000 之间。"
         rule["bench_value"] = round(value, 2)
     else:
         # 非自定义模式下 bench_value 不参与判定，存 null 免得读的人以为它有用
@@ -184,14 +188,14 @@ def _clean_one(key: str, raw: Any, base: dict[str, Any]) -> tuple[dict[str, Any]
     watch = raw.get("watch_gap", rule["watch_gap"])
     warn = raw.get("warn_gap", rule["warn_gap"])
     if not _is_num(watch) or not _is_num(warn):
-        return None, f"{board['title']}：关注线和预警线都要填数字。"
+        return None, f"{board['title']}：标红线要填数字。"
     watch, warn = float(watch), float(warn)
     if watch < 0:
         return None, f"{board['title']}：关注线不能是负数（0 表示一落后就关注）。"
     if warn > MAX_GAP:
-        return None, f"{board['title']}：预警线最多 {MAX_GAP:g} pct。"
+        return None, f"{board['title']}：标红线最多 {MAX_GAP:g} 个百分点。"
     if watch >= warn:
-        return None, f"{board['title']}：关注线要小于预警线（现在 {watch:g} ≥ {warn:g}）。"
+        return None, f"{board['title']}：关注线要小于标红线（现在 {watch:g} ≥ {warn:g}）。"
     rule["watch_gap"] = round(watch, 2)
     rule["warn_gap"] = round(warn, 2)
     return rule, ""

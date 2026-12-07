@@ -1099,6 +1099,8 @@ html.ask-fold .ask-rail{display:flex}
 .cr-pop h4{margin:0;font-size:12.5px;font-weight:700}
 .cr-pop .cr-sub{margin-top:2px;font-size:10.5px;color:var(--faint);line-height:1.45}
 .cr-row{display:flex;align-items:center;gap:8px;margin-top:9px}
+/* 类上有 display:flex，会盖掉 [hidden] 的 UA 规则，得显式写一条 */
+.cr-row[hidden]{display:none}
 .cr-row label{flex:0 0 58px;font-size:11px;color:var(--muted)}
 .cr-row select,.cr-row input[type=number]{
   flex:1;min-width:0;border:1px solid var(--line);border-radius:6px;
@@ -1106,6 +1108,7 @@ html.ask-fold .ask-rail{display:flex}
 }
 .cr-row input:disabled{opacity:.45}
 .cr-row .cr-unit{flex:0 0 auto;font-size:10.5px;color:var(--faint)}
+.cr-hint{margin-top:5px;font-size:10.5px;color:var(--faint);line-height:1.5}
 .cr-now{margin-top:9px;font-size:10.5px;color:var(--muted);line-height:1.5}
 .cr-foot{display:flex;align-items:center;gap:7px;margin-top:10px}
 .cr-foot .cr-err{flex:1;min-width:0;font-size:10.5px;color:var(--danger)}
@@ -4603,7 +4606,7 @@ function renderBoards(list, focus) {
         <h3>${esc(b.title)}</h3>
         <span class="badge ${badge}">${esc(b.status)}</span>
         <button class="card-rule" data-cardrule="${esc(b.key)}" aria-label="设置这张卡的阈值"
-          title="设定这张卡的基准线与关注/预警线（只影响这一张）"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M2 4.5h12M2 11.5h12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="6" cy="4.5" r="1.9" fill="var(--surface)" stroke="currentColor" stroke-width="1.4"/><circle cx="10.5" cy="11.5" r="1.9" fill="var(--surface)" stroke="currentColor" stroke-width="1.4"/></svg></button>
+          title="设定这张卡跟什么比、差多少标红（只影响这一张）"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M2 4.5h12M2 11.5h12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="6" cy="4.5" r="1.9" fill="var(--surface)" stroke="currentColor" stroke-width="1.4"/><circle cx="10.5" cy="11.5" r="1.9" fill="var(--surface)" stroke="currentColor" stroke-width="1.4"/></svg></button>
       </div>
       <div class="big mono">${esc(b.value_display).replace(/(\s*\/\s*\S+\s*项)$/, "<small>$1</small>")}${periodTag(b)}${monthTag(b)}</div>
       <div class="desc">${esc(b.sub)}</div>
@@ -4658,9 +4661,10 @@ async function compassCfg() {
 }
 
 /* ---------- 单卡阈值气泡 ----------
-   阈值唯一的入口：卡片右上角那个滑杆图标。点开就是这一张卡的基准 + 两条线，
-   保存只提交这一张的 patch（{rules:{key:{...}}}），改招商不会让重大项目也回默认。
-   规则和判定都在后端（core/compass_rules.py），前端不自己比大小。 */
+   阈值唯一的入口：卡片右上角那个滑杆图标。点开先给一句现状（这张卡现在怎么判的），
+   再是两个动作 —— 跟什么比、差多少标红，保存只提交这一张的 patch（{rules:{key:{...}}}），
+   改招商不会让重大项目也回默认。规则和判定都在后端（core/compass_rules.py），
+   前端不自己比大小。 */
 let CR_KEY = null;
 
 function closeCardRule() {
@@ -4686,16 +4690,24 @@ async function openCardRule(key, anchor) {
   const pop = document.createElement("div");
   pop.className = "cr-pop";
   pop.id = "crPop";
+  // 两个旋钮就够：跟什么比 + 差多少标红。
+  // 「关注线」不再让人填 —— 默认 0 就是「一落后就标黄」，五张卡从没被改成别的值，
+  // 摆在那里只会让人先问一句「0 是什么意思」。判定逻辑后端仍支持（两档没删），
+  // 只是界面不再把它当必填项。
+  // 措辞按「看得懂」写：基准→跟什么比、自定义基准→这条线、预警线→差多少标红。
+  // 术语（时序进度 / pct / 基准）留在后端与推断里，面板上只出现能照着做的动作。
   pop.innerHTML = `
-    <h4>${esc(meta.title)} · 阈值</h4>
-    <div class="cr-sub">${esc(meta.kind)}（${esc(meta.unit)}）· 只影响这一张卡</div>
-    <div class="cr-row"><label>基准</label><select data-f="bench">${opts}</select></div>
-    <div class="cr-row"><label>自定义基准</label>
+    <h4>${esc(meta.title)} · 怎么判定</h4>
+    <div class="cr-sub">只影响这一张卡</div>
+    <div class="cr-now">现在：${st ? esc(st.status_why) : esc(meta.kind)}</div>
+    <div class="cr-row"><label>跟什么比</label><select data-f="bench">${opts}</select></div>
+    <div class="cr-row" data-f="fixedrow"${fixed ? "" : " hidden"}><label>这条线</label>
       <input type="number" data-f="bench_value" step="0.5" value="${r.bench_value == null ? "" : esc(r.bench_value)}"
-        placeholder="基准值"${fixed ? "" : " disabled"}></div>
-    <div class="cr-row"><label>关注线</label><input type="number" data-f="watch_gap" step="0.5" min="0" value="${esc(r.watch_gap)}"></div>
-    <div class="cr-row"><label>预警线</label><input type="number" data-f="warn_gap" step="0.5" min="0" value="${esc(r.warn_gap)}"></div>
-    <div class="cr-now">${st ? esc(st.status_why) : ""}</div>
+        placeholder="比如 95"><span class="cr-unit">%</span></div>
+    <div class="cr-row"><label>差多少标红</label>
+      <input type="number" data-f="warn_gap" step="0.5" min="0.5" value="${esc(r.warn_gap)}">
+      <span class="cr-unit">个百分点</span></div>
+    <div class="cr-hint">不到这个数只标黄（关注），达到就标红（预警）。</div>
     <div class="cr-foot">
       <span class="cr-err" data-f="err"></span>
       <button class="mini" data-cr="reset">恢复默认</button>
@@ -4716,9 +4728,11 @@ async function openCardRule(key, anchor) {
 
   const sel = pop.querySelector('[data-f="bench"]');
   sel.onchange = () => {
+    // 「这条线」只在选「自己定一条线」时出现 —— 常驻一个灰输入框是最没必要的干扰
+    const row = pop.querySelector('[data-f="fixedrow"]');
     const inp = pop.querySelector('[data-f="bench_value"]');
-    inp.disabled = sel.value !== "fixed";
-    if (!inp.disabled && !inp.value) inp.focus();
+    row.hidden = sel.value !== "fixed";
+    if (!row.hidden && !inp.value) inp.focus();
   };
   pop.querySelector('[data-cr="save"]').onclick = () => saveCardRule(pop, key, false);
   pop.querySelector('[data-cr="reset"]').onclick = () => saveCardRule(pop, key, true);
@@ -4735,9 +4749,17 @@ async function saveCardRule(pop, key, isReset) {
   } else {
     const val = (f) => pop.querySelector(`[data-f="${f}"]`);
     rule.bench = val("bench").value;
-    rule.watch_gap = Number(val("watch_gap").value);
     rule.warn_gap = Number(val("warn_gap").value);
-    if (rule.bench === "fixed") rule.bench_value = Number(val("bench_value").value);
+    if (!(rule.warn_gap > 0)) { err.textContent = "「差多少标红」要填一个大于 0 的数（单位是百分点）"; return; }
+    if (rule.bench === "fixed") {
+      const raw = val("bench_value").value.trim();
+      if (raw === "") { err.textContent = "选了「自己定一条线」，得填一个数"; return; }
+      rule.bench_value = Number(raw);
+    }
+    // 关注线界面不再提供，但存过的值原样带回去 —— 改一次标红线不该顺手把
+    // 别人配过的「容许落后宽度」冲成 0。没有存过就是 0（一落后就标黄）。
+    const prev = ((cv.rules || {})[key] || {}).watch_gap;
+    rule.watch_gap = prev == null ? 0 : Number(prev);
   }
   const btns = [...pop.querySelectorAll("button")];
   btns.forEach((b) => { b.disabled = true; });
