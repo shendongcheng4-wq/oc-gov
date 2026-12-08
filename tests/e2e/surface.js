@@ -22,8 +22,24 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
       const before = await page.evaluate(() => ({ m: [...document.querySelectorAll(".modal.on")].map(x => x.id).join(","), n: document.querySelectorAll("[class*=ov-list] > *, .follow > *, .kpis > *").length, len: document.body.innerText.length }));
       const a0 = api.length, e0 = errs.length;
       let clickErr = "";
+      // 同一个 data-* 值可能同时落在一个 0×0 的模板节点上（例如关注卡的 ✕ 占位），
+      // 直接按选择器点会命中那个不可见的，报「Element is not visible」——
+      // 这不是页面坏了，是巡检点错了对象：先挑第一个真有尺寸的，挑不到就记为跳过。
+      const idx = await page.evaluate(({ a, v }) => {
+        const els = [...document.querySelectorAll("[" + a + "]")].filter(e => e.getAttribute(a) === v);
+        for (let i = 0; i < els.length; i++) {
+          const r = els[i].getBoundingClientRect();
+          if (r.width > 5 && r.height > 5) return i;
+        }
+        return -1;
+      }, { a: attr, v });
+      if (idx < 0) {
+        res.push({ attr, v, ok: true, skipped: true });
+        console.log(`SKIP  ${attr}=${v.slice(0, 20)}  无可点尺寸（0×0 模板/隐藏节点）`);
+        continue;
+      }
       try {
-        await page.click(`[${attr}="${v.replace(/"/g, '\\"')}"]`, { force: true, timeout: 4000 });
+        await page.locator(`[${attr}="${v.replace(/"/g, '\\"')}"]`).nth(idx).click({ force: true, timeout: 4000 });
       } catch (e) { clickErr = String(e.message).slice(0, 60); }
       await sleep(1200);
       const after = await page.evaluate(() => ({ m: [...document.querySelectorAll(".modal.on")].map(x => x.id).join(","), n: document.querySelectorAll("[class*=ov-list] > *, .follow > *, .kpis > *").length, len: document.body.innerText.length }));

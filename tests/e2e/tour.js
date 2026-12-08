@@ -5,7 +5,12 @@ const fs = require("fs");
 
 const BASE = process.argv[2] || "http://127.0.0.1:8091";
 const PW = process.argv[3] || "e2e-test-pass";
-const DESTRUCTIVE = /删除|清空|退出|注销|重置|发送|群发|作废|移除|解绑|恢复默认/;
+// 自动巡检只读、不破坏：按文字挡掉一次性/破坏性动作。
+// 单个 ✕ / × 也算 —— 面板里每张专家卡右侧的删除就是一个只有字形、没有文字的按钮，
+// 只按「删除/移除」这类词挡，会把它当成普通按钮点下去（2026-12-08 复跑时因此
+// 把「总参谋」移进了 _removed，后面「逐个切换 7 位」就少了第一位）。
+// 新增专家同样挡掉：建出来的「新专家」会顶进菜单，第二次跑的名单长度就不对了。
+const DESTRUCTIVE = /删除|清空|退出|注销|重置|发送|群发|作废|移除|解绑|恢复默认|新增专家|新建专家|^[✕×]$/;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const steps = [];
@@ -143,10 +148,33 @@ function rec(name, ok, note = "", extra = {}) {
   let switched = 0;
   const picked = [];
   for (const nm of exNames) {
-    if (!(await vis("#esMenu"))) { await page.click("#expertSelect").catch(() => {}); await sleep(450); }
-    const item = page.locator("#esMenu >> text=" + nm).first();
-    if (!(await item.count())) { picked.push(nm + "×未找到"); continue; }
-    await item.click({ timeout: 3000 }).catch(() => {});
+    // 每次都要「重新拉开」菜单：点完一项菜单就收起，而收起有过渡动画，
+    // 这段时间 #esMenu 还在 DOM 里、vis() 仍为真，但条目已经清空 ——
+    // 直接进去找会稳定漏掉紧随其后的那位（先前漏的是「总参谋」）。
+    const ready = await page.evaluate(() => {
+      const menu = document.querySelector("#esMenu");
+      return !!(menu && menu.classList.contains("on"));
+    });
+    if (!ready) {
+      await page.click("#expertSelect").catch(() => {});
+      await sleep(450);
+    }
+    let hit = "";
+    for (let i = 0; i < 8 && !hit; i++) {
+      hit = await page.evaluate((name) => {
+        const menu = document.querySelector("#esMenu");
+        if (!menu) return "nomenu";
+        // 已选中的那位，<b> 里还会塞一个「已选」标记 —— 它不再是叶子节点，
+        // 按 innerText 全等找就会漏掉（先前稳定漏的是「总参谋」和「经济运行参谋」）。
+        const els = [...menu.querySelectorAll("b")];
+        const el = els.find((x) => (x.innerText || "").replace(/\s+/g, "").startsWith(name));
+        if (!el) return "noitem:" + els.length;
+        el.click();
+        return "ok";
+      }, nm).catch((e) => "err:" + String(e.message || e).slice(0, 40));
+      if (hit !== "ok") await sleep(250);
+    }
+    if (hit !== "ok") { picked.push(nm + "×" + hit); continue; }
     await sleep(600);
     const cur = await txt("#esName");
     if (cur.includes(nm.replace("参谋", "")) || cur.includes(nm)) switched++;

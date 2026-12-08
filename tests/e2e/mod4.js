@@ -16,11 +16,19 @@ const DESTRUCTIVE = /删除|清空|退出|注销|重置|发送|群发|作废|移
   const out = [];
   for (const label of ["会议助手", "AI日程", "材料助手", "知识库", "消息提醒"]) {
     const hit = await page.evaluate((lb) => {
-      const span = [...document.querySelectorAll(".topbar span")].find(s => s.innerText.replace(/\s+/g, "") === lb.replace(/\s+/g, ""));
+      // 有未读时，图标后面会跟一个数字徽标（「消息提醒3」），全等比较就再也匹配不上。
+      // 按前缀匹配，且只认最里面那个 span（外层 span 的 innerText 会把徽标也算进来）。
+      const norm = (s) => (s || "").replace(/\s+/g, "");
+      const span = [...document.querySelectorAll(".topbar span")]
+        .filter((s) => norm(s.innerText).startsWith(norm(lb)))
+        .sort((a, b) => norm(a.innerText).length - norm(b.innerText).length)[0];
       if (!span) return null;
-      const target = span.closest("[title], button, .hd-btn, .icon-btn") || span.parentElement;
+      // 三枚图标（会议助手/AI日程/材料助手）没有 title，靠的是 span 上的 data-tool；
+      // 只找 [title]/button 会落空，回落到 .tools 这层容器 —— 点容器什么都不会发生。
+      // 所以 [data-tool] 必须进选择器：先把真正的动作面选中，再谈兜底。
+      const target = span.closest("[data-tool], [title], button, .hd-btn, .icon-btn") || span.parentElement;
       target.click();
-      return (target.className || "") + "|" + (target.title || "");
+      return (target.className || "") + "|" + (target.title || "") + "|" + (target.dataset && target.dataset.tool || "");
     }, label);
     await sleep(1300);
     const opened = await page.evaluate(() => [...document.querySelectorAll(".modal.on")].map(m => m.id));

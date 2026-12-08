@@ -17,7 +17,9 @@ import urllib.request
 
 BASE = "http://127.0.0.1:8091"
 PW = "e2e-test-pass"
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+# 脚本从 `.e2e/probe.py` 挪进 `tests/e2e/` 后，层级多了一层：
+# parents[1] 会落到 tests/，读 app/main.py 就变成 tests/app/main.py。
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 MERGE = True
 OUT: dict[str, object] = {"sections": {}}
 
@@ -94,17 +96,27 @@ READS = [
     "/api/metric/GY_OUTPUT", "/api/metric/GDP_TOTAL", "/api/metric/NOT_EXIST",
 ]
 
+# 少数读口本来就不该是 200，一刀切「必须 200」会把正确的行为记成失败：
+# - 腾讯会议没配凭据时 /api/wemeet/tools 回 503 wemeet_not_configured（自检失败，不是崩）；
+# - 不存在的指标码 /api/metric/NOT_EXIST 回 404 unknown_metric 才是对的。
+EXPECT = {
+    "/api/wemeet/tools": {200, 503},
+    "/api/metric/NOT_EXIST": {404},
+}
+
 
 def sec_reads(s1, s2):
     print("\n[1] 读接口矩阵（未登录演示 / 市长 / 局长）")
     out = []
     for p in READS:
+        allow = EXPECT.get(p, {200})
         a = call("GET", p, person="mayor")
         b = call("GET", p, sid=s1)
         c = call("GET", p, sid=s2)
-        bad = [x["status"] for x in (a, b, c) if x["status"] >= 500]
+        # 5xx 一律算崩（除非该口本身就把「没配」表达成 503，见 EXPECT）。
+        bad = [x["status"] for x in (a, b, c) if x["status"] >= 500 and x["status"] not in allow]
         rec("reads", p, b, note=f"anon={a['status']} bureau={c['status']}",
-            expect=lambda r, bad=bad: r["status"] == 200 and not bad)
+            expect=lambda r, allow=allow, bad=bad: r["status"] in allow and not bad)
         out.append({"path": p, "anon": a["status"], "mayor": b["status"], "bureau": c["status"],
                     "ms": [a["ms"], b["ms"], c["ms"]]})
     OUT["sections"]["reads"] = out
@@ -317,12 +329,22 @@ def sec_experts(s1):
         out.append({"expert": eid, "question": q, "status": r["status"], "ms": r["ms"],
                     "planner": js.get("planner"), "headline": (js.get("headline") or "")[:120],
                     "cards": len(cards) if isinstance(cards, list) else 0})
-    # 持久化选择
-    r = call("POST", "/api/experts", {"experts": ["economy", "eco"]}, sid=s1)
+    # 持久化选择：接口要的是对象数组（`{"id": ...}`）。早先这里提交的是字符串数组，
+    # 后端加了「元素必须带 id」的护栏后就回 400 —— 是脚本的载荷过期，不是接口坏了。
+    before = [x.get("id") for x in ((call("GET", "/api/experts", sid=s1).get("json") or {}).get("experts") or [])]
+    want = ["economy", "investment"]
+    r = call("POST", "/api/experts", {"experts": [{"id": x} for x in want]}, sid=s1)
     rec("experts", "保存参谋选择", r, expect=lambda r: r["status"] == 200)
     r2 = call("GET", "/api/experts", sid=s1)
-    sel = (r2.get("json") or {}).get("selected")
-    rec("experts", "读回参谋选择", r2, note=str(sel), expect=lambda r: r["status"] == 200)
+    # 读回的选择就在 `experts` 里（按选中顺序的完整对象），没有单独的 `selected` 字段。
+    sel = [x.get("id") for x in ((r2.get("json") or {}).get("experts") or [])]
+    rec("experts", "读回参谋选择", r2, note=str(sel), expect=lambda r: sel == want)
+    # 这个选择是**写进数据**的：不清掉，下一个打开工作台的人菜单里就只剩这两位，
+    # 浏览器巡检「逐个切换 7 位参谋」会全部报「未找到」。巡检必须留干净的现场。
+    if len(before) > 2:
+        call("POST", "/api/experts", {"experts": [], "clear": True}, sid=s1)
+    elif before:
+        call("POST", "/api/experts", {"experts": [{"id": x} for x in before]}, sid=s1)
     OUT["sections"]["experts"] = out
 
 
