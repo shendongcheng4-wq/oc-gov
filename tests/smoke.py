@@ -56,6 +56,14 @@ if not os.environ.get("OCGOV_TEST_KEEP"):
             )
 os.environ["OCGOV_DATA"] = str(TEST_DATA)
 
+# 专家名单也指到副本。experts/ 是**真实配置**（七份人设卡在 git 里），而名单接口是
+# 「整体替换」语义 —— 测试里任何一次保存都会真的改写它。压到副本上，测试怎么写都
+# 碰不到仓库里的那份；不压的话，一次失败的用例就能让本机工作台「参谋读不到东西」。
+TEST_EXPERTS = TEST_DATA / "experts"
+if (ROOT / "experts").is_dir() and not TEST_EXPERTS.exists():
+    shutil.copytree(ROOT / "experts", TEST_EXPERTS)
+os.environ["OCGOV_EXPERTS"] = str(TEST_EXPERTS)
+
 import chat  # noqa: E402
 import directives as dr  # noqa: E402
 import docparse  # noqa: E402
@@ -1281,6 +1289,22 @@ def test_experts() -> None:
     check("专家名单至少三位", len(roster) >= 3, str([e["id"] for e in roster]))
     check("每位都有头像与关注面", all(e.get("avatar") and e.get("focus") for e in roster), str(roster)[:90])
     check("未知专家被忽略", ex.interpret({"question": "x", "metric_names": []}, ["ghost"]) == [], "居然产生了数据")
+
+    # 名单落盘的护栏：提交了东西却一条都规范化不出来（元素不是对象 / 都没 id），
+    # 这时候写下去不是「保存」而是「清空」—— 现有每位参谋都会被移进 _removed/。
+    # 必须抛，不能静默把配置丢掉。
+    roster_ids = [e["id"] for e in roster]
+    try:
+        ex.save_experts(["economy"])  # type: ignore[list-item]
+        refused = False
+    except ValueError:
+        refused = True
+    check("参谋名单结构不对时拒绝落盘", refused, "")
+    check(
+        "拒绝之后名单没被动过",
+        [e["id"] for e in ex.all_experts()] == roster_ids,
+        str([e["id"] for e in ex.all_experts()]),
+    )
 
     # 数字闸：数值可以过模型，但每个数都要能追到来源（core/numgate.py）
     payload = {
@@ -6778,6 +6802,39 @@ def test_http(port: int | None = None) -> None:
         )
     except urllib.error.HTTPError as e:
         check("/api/experts 可读", False, f"code={e.code}")
+
+    # 这份名单是「整体替换」语义 —— 结构不对必须当场拒。巡检时踩出来的：传
+    # {"experts":["economy"]}（字符串数组，不是对象数组）曾返回 200 且把七位参谋
+    # 一起移进 experts/_removed/，界面上只表现为「参谋读不到东西」，没有任何提示。
+    # 两条都只验「拒」，不造真实名单（这里打的是真服务，写进去会动到正在用的配置）。
+    try:
+        n_before = len(get("/api/experts").get("experts") or [])
+        for bad_body, why in ((
+            {"experts": ["economy"]},
+            "元素不是对象",
+        ), (
+            {"experts": [{"name": "无 id"}]},
+            "缺 id",
+        ), (
+            {"experts": []},
+            "空名单未确认",
+        )):
+            try:
+                req = urllib.request.Request(
+                    base + "/api/experts",
+                    data=json.dumps(bad_body).encode("utf-8"),
+                    headers={"Content-Type": "application/json", **AUTH},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    got = json.loads(r.read().decode("utf-8"))
+                check(f"参谋名单{why}被拒", got.get("ok") is False, str(got)[:80])
+            except urllib.error.HTTPError as e:
+                check(f"参谋名单{why}被拒", e.code in (400, 403), f"code={e.code}")
+        n_after = len(get("/api/experts").get("experts") or [])
+        check("被拒之后名单没被清空", n_after == n_before and n_after >= 3, f"{n_before} → {n_after}")
+    except (urllib.error.URLError, ConnectionError, OSError) as e:
+        check("参谋名单结构校验", False, str(e)[:80])
 
     # 收藏接口只收 id：拿一个不存在的消息去收必须被拒（这条不落盘，可以天天跑；
     # 造真实收藏会写进真实 workspaces.json，清理不干净就留下"市长收藏了一条假回答"）

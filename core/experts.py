@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import contextvars
 import json
+import os
 import re
 import sys
 import threading
@@ -78,10 +79,14 @@ def cap_for(ids: list[str], cap: int | None = None) -> int:
 # 专家名单的**主存储**是项目根 experts/<id>/expert.md（可入库、可分发）。
 # data/experts.json 是旧格式：仅在 experts/ 目录不存在时回退读取，读到后自动迁成 MD。
 # 内置默认（_DEFAULT_EXPERTS）是兜底中的兜底，正常情况由上面的 MD 落地文件承担。
-EXPERTS_DIR = ROOT / "experts"
+#
+# 目录可用 `OCGOV_EXPERTS` 覆盖 —— 与 `OCGOV_DATA` 同一个道理：演练、巡检、自动化
+# 测试必须能指向一份副本。不覆盖时只认 ROOT/experts，一次「空名单保存」就会把真实
+# 的七份人设卡移进 _removed/，界面上只表现为「参谋读不到东西」。
+EXPERTS_DIR = Path(os.environ.get("OCGOV_EXPERTS") or (ROOT / "experts"))
 
 # 旧格式持久化文件（遗留回退 + 迁移来源）。
-EXPERTS_FILE = ROOT / "data" / "experts.json"
+EXPERTS_FILE = Path(os.environ.get("OCGOV_DATA") or (ROOT / "data")) / "experts.json"
 
 # 判定 frontmatter 起始：第一行是 `---` 且后面能找到闭合的 `---` 才算有 frontmatter。
 # 没有 frontmatter 的 md 读进来是空身份，会被下面当「坏专家」跳过，不至于把正文当名字。
@@ -689,6 +694,11 @@ def save_experts(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if dom:
             item["domain"] = dom
         clean.append(item)
+    if items and not clean:
+        # 提交了东西，却一条都规范化不出来（元素不是对象、或都没 id）。这时候落盘不是
+        # 「保存」而是「清空」：下面的 _remove_missing_md 会把现有每位参谋一起移走。
+        # 静默丢配置比报错难查得多，所以直接拒。
+        raise ValueError("experts_invalid: 名单元素须为对象且带 id，已拒绝落盘")
     _write_md(clean)
     _remove_missing_md([e["id"] for e in clean])
     return clean

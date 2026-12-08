@@ -2445,6 +2445,34 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": False, "error": "experts_required"}, 400)
                 if len(items) > 20:
                     return self._json({"ok": False, "error": "too_many"}, 400)
+                # 这个接口是「整体替换」语义：前端要把完整名单提交回来。所以结构不对
+                # 必须当场拒，不能让它一路走到落盘 —— 元素不是对象（比如传了
+                # `["economy"]`）会被 save_experts 静默跳过，最后把**空名单**写下去，
+                # 七位参谋的域配置一起被移进 _removed/，界面只表现为「参谋读不到东西」。
+                bad = [
+                    i + 1
+                    for i, e in enumerate(items)
+                    if not isinstance(e, dict) or not str(e.get("id") or "").strip()
+                ]
+                if bad:
+                    return self._json(
+                        {
+                            "ok": False,
+                            "error": f"experts 第 {bad[0]} 项缺少 id；名单须整体提交（对象数组，每项带 id）",
+                            "bad_index": bad,
+                        },
+                        400,
+                    )
+                # 空数组等于清空全部参谋，属于危险操作：要清就显式说一声。
+                if not items and not (body.get("clear") is True or body.get("confirm_empty") is True):
+                    return self._json(
+                        {
+                            "ok": False,
+                            "error": "empty_experts",
+                            "detail": "提交空名单会清空全部参谋配置；确需清空请带 clear=true",
+                        },
+                        400,
+                    )
                 # 指标代码写错（少一个字母、写成指标名）要当场拒，不能静默存进去：
                 # 存进去之后这位参谋域内永远少一份口径，界面上只是「没读到」。
                 unknown: set[str] = set()
@@ -2465,7 +2493,10 @@ class Handler(BaseHTTPRequestHandler):
                         },
                         400,
                     )
-                saved = expert_mod.save_experts(items)
+                try:
+                    saved = expert_mod.save_experts(items)
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
                 return self._json(
                     {
                         "ok": True,
