@@ -416,6 +416,36 @@ def test_data_layer() -> None:
         )
         check(f"产值增速答的是 18.5%（{q[:8]}…）", "18.5" in (got.get("headline") or ""), (got.get("headline") or "")[:60])
 
+    # 模型交白卷时不能掉进近似匹配。模型认不出「总产值增速」这种说法时会把计划
+    # 交成空的，接下来那句近似兜底会按名字挑一条「最像的」—— 实测挑中过「规上工业
+    # 企业总产值（部门口径）」，那条没接真数，用户拿到「还没接入统计部门的真数」，
+    # 而同一句话里的「规上工业总产值」就是 GY_OUTPUT 的别名原文。
+    # 这里把模型钉成「认不出」，卡两件事：别名逐字在的问句必须回填精确命中；
+    # 真的差一个字的错字问句才该走近似，并且必须自己说明「按最接近的理解」。
+    import llm as llm_mod
+
+    real_plan = llm_mod.plan
+
+    def _blank_plan(*a, **k):
+        return {
+            "metric_codes": [], "intent": "value", "period": None, "months": 1,
+            "dim": None, "reason": "已注册指标中没有这个指标", "material_refs": [], "usage": {},
+        }
+
+    llm_mod.plan = _blank_plan
+    try:
+        blank = ask_mod.ask("规上工业总产值增速是多少")
+        check("模型认不出时按别名精确命中", (blank.get("metric_codes") or []) == ["GY_OUTPUT"], str(blank.get("metric_codes")))
+        check("回落后答的仍是 18.5%", "18.5" in (blank.get("headline") or ""), (blank.get("headline") or "")[:40])
+        typo = ask_mod.ask("民生项木完成了几项")
+        check(
+            "错一个字仍走近似匹配",
+            (typo.get("interpreted_as") or {}).get("code") == "LIVELIHOOD_DONE",
+            str(typo.get("interpreted_as")),
+        )
+    finally:
+        llm_mod.plan = real_plan
+
 
 def test_workspace() -> None:
     """个人工作台：关注卡片与罗盘同源，动态每条可追溯到台账或接口；

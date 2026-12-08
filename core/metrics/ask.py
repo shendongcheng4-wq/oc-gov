@@ -1281,6 +1281,36 @@ def _ask_impl(
             intent = {"intent": "value"}
             period_info = {"period": None, "months": 1, "why": ""}
 
+    # 模型交白卷时，回到「别名逐字出现」这条更硬的证据上。
+    #
+    # 模型认不出「规上工业总产值增速」这类说法时，会把计划交成空的，reason 里
+    # 明说「已注册指标中没有…」。紧接着那句近似兜底会按名字挑一条「最像的」——
+    # 实测挑中过「规上工业企业总产值（部门口径）」，那条本来就没接真数，用户拿到
+    # 一句「还没有接入统计部门的真数」；而同一句话里的「规上工业总产值」正是统计局
+    # 口径 GY_OUTPUT 的别名原文，值就在库里。
+    #
+    # 别名逐字命中是代码判的，没有理由比模型一句「我认不出」更弱。所以先按精确
+    # 命中回填，回填到了就不进近似匹配 —— 近似只在真的一个字都对不上时才该出手。
+    if not hits and plan is not None and str(planner).startswith("llm"):
+        exact = match_metrics(question)
+        if exact:
+            hits = exact
+            intent = parse_intent(question, hits)
+            period_info = parse_period(question, today)
+            trace.append(
+                {
+                    "step": len(trace) + 1,
+                    "tool": "match_metric",
+                    "call": f"match_metric(question={question!r})",
+                    "status": "ok",
+                    "summary": "模型没给出指标（"
+                    + (str(plan.get("reason") or "")[:60] or "未说明理由")
+                    + "），按问句里逐字出现的指标别名命中「"
+                    + "、".join(h["name"] for h in hits)
+                    + "」",
+                }
+            )
+
     # 错字/简称的兜底。精确匹配是「别名逐字出现」，差一个字就整句落空，
     # 接着会被知识库、资料库一路拒到「没有对应的指标」—— 而用户问的可能
     # 就是字典里那个指标（「民生十事」「公共预算输入」）。
