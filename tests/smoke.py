@@ -6176,6 +6176,16 @@ def test_lawbook() -> None:
           and "/api/knowledge/crawl" in html, "")
     check("采集接口登记了写权限",
           '("POST", r"/api/knowledge/crawl", authz.KNOWLEDGE_WRITE),' in main_src, "")
+    # 登记成写接口之后，前端那一次 POST 就必须带 session。少一个 X-Session，
+    # 后端闸门看到的是匿名，已经登录的人点采集也会被回「请先登录」—— 这条
+    # 只能查页面源码：接口测试自己会带好头，永远发现不了「页面忘了带」。
+    crawl_fn = html.split("async function kbCrawlStart")[1].split("async function loadKb")[0]
+    check("采集 POST 带登录凭据",
+          re.search(r'method:\s*"POST",\s*headers:\s*authHeaders\(\)', crawl_fn) is not None,
+          crawl_fn.strip().splitlines()[:3])
+    # 真被拒时要给出路（关知识库 → 弹登录框），而不是只有一行红字。
+    check("采集被拒时引导登录",
+          "closeKbModal()" in crawl_fn and "handleWriteDeny(d)" in crawl_fn, "")
 
     # 作业状态解析：结论行抓成数字，抓不到就空着（不编「成功」）
     import govcrawl

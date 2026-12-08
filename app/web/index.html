@@ -14606,22 +14606,34 @@ async function kbCrawlStart() {
   if (btn && btn.disabled) return;
   if (btn) btn.disabled = true;
   kbCrawlNote("正在启动采集…", "run");
-  let d = null;
+  let r = null, d = null;
   try {
-    d = await (await fetch("/api/knowledge/crawl", {
+    // 必须走 authHeaders()：采集是**写**操作（会往库里新增政策文件与法规），
+    // 后端闸门只认 session，不认 X-Person-Id 那种「我在头里写我是谁」。
+    // 这里少一个 X-Session，已经登录的人点采集也会被判成匿名，回一句
+    // 「未登录：请先在右上角登录身份」—— 人手上有登录态，却被通知去登录。
+    r = await fetch("/api/knowledge/crawl", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders(),
       // due=0：手动点的就现在跑。防重复靠后端那把单进程锁，不靠这个数。
       body: JSON.stringify({ due: 0 }),
-    })).json();
+    });
+    d = await r.json();
   } catch (e) {
     kbCrawlNote(`启动失败：${e.message}`, "bad");
     if (btn) btn.disabled = false;
     return;
   }
   if (!d || !d.ok) {
-    kbCrawlNote((d && (d.error || d.message)) || "启动失败（采集会入库，需要先登录）", "bad");
+    const why = (d && (d.error || d.message)) || "启动失败（采集会入库，需要先登录）";
+    kbCrawlNote(why, "bad");
     if (btn) btn.disabled = false;
+    // 真没登录（或 sid 过期被吊销）：别只甩一行红字让人自己找右上角，直接把
+    // 登录框摆出来。两个弹窗同 z-index，叠着会盖错，所以先关知识库。
+    if (r && (r.status === 401 || r.status === 403) && /未登录|session/i.test(why)) {
+      closeKbModal();
+      handleWriteDeny(d);
+    }
     return;
   }
   if (btn) btn.disabled = false;
