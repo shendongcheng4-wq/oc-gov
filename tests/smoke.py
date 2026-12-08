@@ -2610,8 +2610,34 @@ def test_meeting() -> None:
     check("单位不在名单 -> unknown_unit", "unknown_unit" in codes(dict(good, assignee="市航天局")), "")
     check("单位为空 -> assignee_missing", "assignee_missing" in codes(dict(good, assignee=None)), "")
 
-    # 硬问题：时限已过期，谁改都要拦
-    check("时限早于今天 -> deadline_past", "deadline_past" in codes(dict(good, deadline="2020-01-01")), "")
+    # 时限早于今天有两种成因，处置不同。
+    # 以前一律按硬问题拦，结果：11 月 1 日的会 12 月才补录，原文写着"11 月 22 日前
+    # 完成"，模型抽得没错却永远落不了库 —— 拿校验闸去否认一场开在过去的会。
+    past_day = date.today() - timedelta(days=16)
+    past_text = (
+        f"一、会议议定：由市住建局牵头，{past_day.month}月{past_day.day}日前完成管线迁改和路面恢复，"
+        "验收标准为管线全部入地并通过竣工验收。"
+    )
+    hist = dict(
+        good,
+        deadline=past_day.isoformat(),
+        quote=f"由市住建局牵头，{past_day.month}月{past_day.day}日前完成管线迁改和路面恢复",
+    )
+    vh = mt_extract.verify_item(hist, past_text, units)
+    check(
+        "原文时限已过（事后补录）-> 只提示、放行",
+        vh["status"] == "ok"
+        and any(i["code"] == "deadline_past" and i.get("level") == "warn" for i in vh["issues"]),
+        str(vh["issues"]),
+    )
+    # 人把时限填到了过去：这不是历史，是操作错误，照旧拦
+    vm = mt_extract.verify_item(dict(good, deadline="2020-01-01"), text, units, manual={"deadline"})
+    check(
+        "人设的时限早于今天 -> 拦",
+        vm["status"] == "needs_review"
+        and any(i["code"] == "deadline_past" and i.get("level") == "block" for i in vm["issues"]),
+        str(vm["issues"]),
+    )
 
     # 软问题可被人工认领，硬问题不行
     soft = mt_extract.verify_item(
@@ -2688,6 +2714,30 @@ def test_meeting() -> None:
     commit2 = mt_ledger.commit(m["id"], [items[1]["id"]])
     check("修正后可落库", commit2.get("ok") is True and len(commit2.get("created") or []) == 1, str(commit2))
     check("全部落库后状态为 committed", mt_ledger.get(m["id"])["status"] == "committed", "")
+
+    # ---- 补录历史纪要：时限已过也要能进台账，且交办时间取会期 ----
+    # 否则这条链路只能是"能解析、不能落库"，等于把补录这条路堵死一半。
+    mh = mt_ledger.create("补录的历史会议", past_text, held_at=f"{past_day.isoformat()} 09:00", host="市长")
+    sh = mt_ledger.save_parse(
+        mh["id"],
+        {
+            "model_ref": "test/fake",
+            "warnings": [],
+            "items": [{**hist, "verify": mt_extract.verify_item(hist, past_text, units)}],
+        },
+    )
+    check("补录事项解析落档", sh.get("ok") is True, str(sh.get("error")))
+    hid = (sh.get("meeting") or {}).get("items", [{}])[0].get("id", "")
+    okh = mt_ledger.commit(mh["id"], [hid])
+    check(
+        "时限已过（原文如此）仍可落督办",
+        okh.get("ok") is True and len(okh.get("created") or []) == 1,
+        str(okh.get("error")),
+    )
+    hd = ov.detail((okh.get("created") or [{}])[0].get("oversight_id", "")) or {}
+    check("补录的交办时间是会期，不是今天", str(hd.get("issued_at", "")).startswith(past_day.isoformat()), str(hd.get("issued_at")))
+    check("补录事项按原时限计为逾期", hd.get("risk") == "逾期", str(hd.get("risk")) + str(hd.get("risk_reasons")))
+    check("补录事件的措辞写明补录", any("补录" in e.get("text", "") for e in hd.get("events") or []), "")
 
 
 def test_wemeet() -> None:

@@ -115,13 +115,25 @@ def verify_item(
 ) -> dict[str, Any]:
     """校验一条抽取结果，返回 {status, issues, confirmed_by_human}。纯函数，不碰存储。
 
-    issues 里每一项是 {"code": 机器可读, "field": 字段名, "detail": 给人看的话}。
-    前端按 code 决定怎么标红，按 detail 提示用户改哪里。
+    issues 里每一项是 {"code": 机器可读, "field": 字段名, "detail": 给人看的话,
+    "level": "block" | "warn"}。前端按 code 出中文标签，按 level 定颜色。
+    `level` 缺省即 block（`data/meetings.json` 里的老记录没有这个键，不能因此
+    把它们当成提示放过去）。
+
+    **level 只有两个值，`status` 只由 block 决定**：
+
+    - `block`：不合格，勾选框是灰的，落不了库。
+    - `warn`：值得提醒，但拦不住 —— 典型的是「时限早于今天」，见下面的时限闸。
+
+    这个区分是后补的，起因很具体：一场 11 月 1 日的常务会，纪要到 12 月 8 日才
+    补录，原文写着"11 月 22 日前完成"。模型抽得一个字没错（引文校验通过），但
+    `deadline_past` 当时按硬问题处理，于是这条永远挂着"待核实"、永远落不了库。
+    把"原文就这么写的"当成模型的错，是这套闸最说不通的一处。
 
     `manual` 是**人工改过的字段名集合**。这里要分清两类问题：
 
-    - **硬问题**：引文对不上、字段为空、时限已过期、单位不在名单 —— 客观错误，
-      人改了也得重新满足，不能豁免。
+    - **硬问题**：引文对不上、字段为空、单位不在名单、人把时限改成过去的日期
+      —— 客观错误，人改了也得重新满足，不能豁免。
     - **软问题**：`deadline_not_grounded`、`number_not_in_source` —— 本质是
       「疑似模型编的」。判定依据是"原文没有"和"数据里没有"。
 
@@ -184,6 +196,9 @@ def verify_item(
         )
 
     # —— 时限 ——
+    # 这里有两个不同的问题，别混成一个：
+    #   · deadline_missing / bad_deadline / deadline_not_grounded —— 字段本身不合格，拦。
+    #   · deadline_past —— 时限早于今天。它有两种成因，必须分开判（见下）。
     deadline = _as_text(item.get("deadline"))
     if not deadline:
         issues.append(
@@ -198,10 +213,6 @@ def verify_item(
             )
             dl = None
         if dl is not None:
-            if dl < today:
-                issues.append(
-                    {"code": "deadline_past", "field": "deadline", "detail": f"时限 {deadline} 早于今天。"}
-                )
             # 数字闸（时限）：月和日必须在原文里出现过，否则就是模型自己定的日子
             # 人改过 deadline 就豁免 —— 见函数说明里的"软问题"。
             if "deadline" in manual:
@@ -217,6 +228,37 @@ def verify_item(
                             }
                         )
                         break
+            if dl < today:
+                if "deadline" in manual:
+                    # (b) 人在界面上把它填成了过去的日期。这不是历史，是操作错误：
+                    # 落进台账会变成一条"刚交办就逾期"的记录，直接拦。
+                    issues.append(
+                        {
+                            "code": "deadline_past",
+                            "field": "deadline",
+                            "detail": (
+                                f"你设定的时限 {deadline} 早于今天。新交办的事项不能一开始就逾期，"
+                                "要交办请改成未来日期；这条本来就不需要督办的话，就别选它。"
+                            ),
+                            "level": "block",
+                        }
+                    )
+                else:
+                    # (a) 原文就写着这个日子，模型没错，是这场会开在过去（事后补录）。
+                    # 降为提示：可以落库，落进去按原时限计逾期 —— 催办是台账的活，
+                    # 不该由抽取环节假装这条不存在。
+                    issues.append(
+                        {
+                            "code": "deadline_past",
+                            "field": "deadline",
+                            "detail": (
+                                f"时限 {deadline} 早于今天，但原文就是这么写的，不是抽取错误。"
+                                "属事后补录：可以直接落督办，台账会按原时限计为逾期；"
+                                "若要重新交办，请改成新的时限。"
+                            ),
+                            "level": "warn",
+                        }
+                    )
 
     # —— 闸 2：数字 ——
     # 按「独立数字 token」匹配，而不是子串匹配：否则标题里的「3」会被误判成
@@ -236,8 +278,11 @@ def verify_item(
                 }
             )
 
+    # 只有 block 才让这条"待核实"。warn 挂着但放行 —— 界面上用另一种颜色标出来，
+    # 落库时也不拦。这个判断只能有这一处，别在 commit 里再写一遍。
+    blocked = [i for i in issues if i.get("level", "block") != "warn"]
     return {
-        "status": "ok" if not issues else "needs_review",
+        "status": "needs_review" if blocked else "ok",
         "issues": issues,
         "quote_found": bool(norm_quote) and norm_quote in src,
         "confirmed_by_human": sorted(set(confirmed)),

@@ -42,6 +42,24 @@ def _now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M")
 
 
+def _issued_at(m: dict[str, Any]) -> str:
+    """落督办时的「交办时间」：能取到会期就用会期，否则返回空串（由督办侧取现在）。
+
+    补录历史纪要时不能拿今天当交办时间 —— 那会生成"12 月 8 日交办、要求 11 月
+    22 日前完成"这种自相矛盾的账，而这件事本来 11 月 1 日就交办了。会期取不到、
+    解析不了、或者还在未来（计划会还没开就落库），都退回现在：宁可时间不准，
+    也不要一条未来的交办时间。
+    """
+    held = str(m.get("held_at") or "").strip()
+    if not held:
+        return ""
+    try:
+        dt = datetime.fromisoformat(held)
+    except ValueError:
+        return ""
+    return held if dt <= datetime.now() else ""
+
+
 def _empty() -> dict[str, Any]:
     return {"version": VERSION, "seq": 0, "meetings": []}
 
@@ -524,7 +542,15 @@ def commit(mid: str, item_ids: list[str], actor: str = "市政府办") -> dict[s
         return {"ok": True, "created": [], "skipped": already, "note": "选中的事项都已落过督办。"}
 
     created: list[dict[str, str]] = []
+    held = _issued_at(m)
     for item in chosen:
+        # 时限已过 = 事后补录历史纪要（原文就这么写的，校验只给了 warn）。
+        # 这种事项按原时限落库、按会期算交办时间，台账上如实显示为逾期；
+        # 具体理由见 oversight.create_item 的 allow_past。
+        try:
+            past = date.fromisoformat(str(item.get("deadline") or "")) < ov.today()
+        except ValueError:
+            past = False
         res = ov.create_item(
             title=item["title"],
             assignee=item["assignee"],
@@ -534,6 +560,8 @@ def commit(mid: str, item_ids: list[str], actor: str = "市政府办") -> dict[s
             source_ref=m["id"],
             priority="一般",
             actor=actor,
+            issued_at=held,
+            allow_past=past,
         )
         if not res.get("ok"):
             # 走到这里说明校验和 create_item 的规则不同步，属于代码 bug，

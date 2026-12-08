@@ -504,8 +504,20 @@ def create_item(
     co_assignees: list[str] | None = None,
     priority: str = "一般",
     actor: str = "市政府办",
+    issued_at: str = "",
+    allow_past: bool = False,
 ) -> dict[str, Any]:
-    """新建督办事项。编号按年份自增，从 X001 开始。"""
+    """新建督办事项。编号按年份自增，从 X001 开始。
+
+    `allow_past` 只给**补录**用，默认关，其他入口的行为一个字没变：会议纪要原文
+    写着"11 月 22 日前完成"，会开在 11 月 1 日，补录时今天已是 12 月 —— 这条事项
+    本来就逾期了。拦着不让录，后果是它永远进不了台账、也没人催，比录进去明明白白
+    显示"逾期 16 天"糟得多。开这个口子时创建事件的措辞也跟着改，写明"补录"和
+    "原时限已过"，不留下一条看起来像正常交办的记录。
+
+    补录还得配 `issued_at`：交办时间取会期（11-01），否则会出现"12 月 8 日交办、
+    要求 11 月 22 日前完成"这种自相矛盾的账。
+    """
     if not title.strip():
         return {"ok": False, "error": "事项标题不能为空。"}
     if not standard.strip():
@@ -514,8 +526,24 @@ def create_item(
         dl = date.fromisoformat(deadline)
     except ValueError:
         return {"ok": False, "error": f"时限格式应为 YYYY-MM-DD，收到 {deadline!r}。"}
-    if dl < today():
+    if dl < today() and not allow_past:
         return {"ok": False, "error": f"时限 {deadline} 早于今天，新建事项不能一开始就是逾期状态。"}
+
+    # 交办时间由调用方给（补录用会期）；给的值解析不了或晚于现在，就退回"现在"，
+    # 不让一条格式错的字符串把整条事项带歪 —— issued_at 后面要参与签收超时计算。
+    issued = (issued_at or "").strip()
+    if issued:
+        try:
+            if datetime.fromisoformat(issued) > _now():
+                issued = ""
+        except ValueError:
+            issued = ""
+    issued = issued or _now().strftime("%Y-%m-%d %H:%M")
+    late = dl < today()
+    if late:
+        stamp = f"补录交办至 {assignee}，原定 {deadline} 前达到：{standard.strip()}（时限已过，台账按原时限计为逾期）"
+    else:
+        stamp = f"交办至 {assignee}，要求 {deadline} 前达到：{standard.strip()}"
 
     with _LOCK:
         year = today().year
@@ -533,7 +561,7 @@ def create_item(
             source_ref=source_ref,
             assignee=assignee,
             co_assignees=co_assignees or [],
-            issued_at=_now().strftime("%Y-%m-%d %H:%M"),
+            issued_at=issued,
             deadline=deadline,
             standard=standard.strip(),
             priority=priority,
@@ -543,7 +571,7 @@ def create_item(
                     ts=_now().strftime("%Y-%m-%d %H:%M"),
                     type="创建",
                     actor=actor,
-                    text=f"交办至 {assignee}，要求 {deadline} 前达到：{standard.strip()}",
+                    text=stamp,
                     to_status=PENDING,
                 )
             ],

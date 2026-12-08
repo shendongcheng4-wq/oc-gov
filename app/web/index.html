@@ -1781,7 +1781,10 @@ html.embedded .drawer{top:0;height:100%}
   padding-left:9px;border-left:2px solid var(--line);word-break:break-all;
 }
 .mt-issues{margin-top:6px;display:flex;flex-wrap:wrap;gap:5px}
-.mt-iss{font-size:10.5px;padding:1px 7px;border-radius:2px;background:var(--warn-bg);color:var(--warn)}
+/* 两种问题两副颜色，不是两副说法：红的拦落库，黄的只是提醒（比如补录历史纪要、
+   原文时限已过——那不是模型的错，落进去按逾期算就行）。 */
+.mt-iss{font-size:10.5px;padding:1px 7px;border-radius:2px;background:var(--danger-bg);color:var(--danger)}
+.mt-iss.warn{background:var(--warn-bg);color:var(--warn)}
 .mt-tag{
   flex:0 0 auto;display:inline-flex;align-items:center;height:19px;padding:0 6px;border-radius:2px;
   font-size:10.5px;white-space:nowrap;background:var(--brand-soft);color:var(--brand);
@@ -10294,6 +10297,25 @@ async function saveLayout() {
    勾选之后才进督办台账。不要为了"顺手"把这两步合成一步。 */
 let MT = { list: [], stats: {}, units: [], model_ready: false, current: null, sel: new Set(), wemeet: null, notices: [] };
 
+/* 校验码 → 人话。界面上不该出现 deadline_past 这种枚举值 —— 那是给程序读的，
+   人要看的是「时限已过期」。完整说明（detail）放进 title，悬停可看。
+   新增的码忘了登记也不要紧：下面回退成原码，至少不会凭空消失。 */
+const MT_ISSUE_CN = {
+  quote_missing: "缺原文引文",
+  quote_too_long: "引文过长",
+  quote_not_found: "引文对不上原文",
+  title_empty: "缺标题",
+  title_too_long: "标题过长",
+  standard_empty: "缺办结标准",
+  assignee_missing: "缺责任单位",
+  unknown_unit: "单位不在名单",
+  deadline_missing: "缺时限",
+  bad_deadline: "时限格式不对",
+  deadline_past: "时限已过期",
+  deadline_not_grounded: "时限原文无依据",
+  number_not_in_source: "数字原文无依据",
+};
+
 /* ---------------- 消息提醒 ----------------
    三件事分开做，混在一起会互相拖累：
    - 站内信：/api/notify 现算现取，打开就有，不依赖任何通道；
@@ -12404,6 +12426,9 @@ function renderMeetDetail(m) {
   const items = m.items || [];
   const committed = items.filter((i) => i.oversight_id).length;
   const pending = items.filter((i) => !i.oversight_id);
+  // 待核实条数一律现算：解析那一刻存下来的警告，在人工改完字段之后就不成立了，
+  // 规则调整（比如时限已过降为提示）之后也不成立。存下来的只留解析期的事实。
+  const badN = pending.filter((i) => (i.verify || {}).status !== "ok").length;
 
   const rows = items.map((it) => {
     const v = it.verify || {};
@@ -12421,7 +12446,11 @@ function renderMeetDetail(m) {
     if (it.assignee && !opts.includes(it.assignee)) opts.push(it.assignee);
     const unitSel = `<select data-f="assignee" data-i="${esc(it.id)}" ${done ? "disabled" : ""}>${opts.map((u) => `<option value="${esc(u)}" ${u === (it.assignee || "") ? "selected" : ""}>${esc(u || "（请选择）")}</option>`).join("")}</select>`;
 
-    const issues = (v.issues || []).map((i) => `<span class="mt-iss" title="${esc(i.detail)}">${esc(i.code)}</span>`).join("");
+    const issues = (v.issues || []).map((i) => {
+      const lvl = i.level === "warn" ? " warn" : "";
+      const name = MT_ISSUE_CN[i.code] || i.code;
+      return `<span class="mt-iss${lvl}" title="${esc(i.detail)}">${esc(name)}</span>`;
+    }).join("");
     const human = v.confirmed_by_human || [];
     const humanTag = human.length
       ? `<span class="mt-tag done" title="这些字段被人工改过，'原文里没有'这类软校验已豁免">人工设定 ${esc(human.join("/"))}</span>`
@@ -12518,7 +12547,8 @@ function renderMeetDetail(m) {
       ${!hasText ? `<div class="mt-warn info">${planned
         ? "这是一场还没召开的会，没有纪要原文。开完点「会议落实」，把纪要传上来或直接粘贴 —— 保存即按原文抽议定事项。"
         : "这场会还没有纪要原文。点「会议落实」补上 —— 原文只写一次，写完就是解析和核对的基准。"}</div>` : ""}
-      ${(m.warnings || []).map((w) => `<div class="mt-warn info">${esc(w)}</div>`).join("")}
+      ${(m.warnings || []).filter((w) => !/条未通过校验/.test(w)).map((w) => `<div class="mt-warn info">${esc(w)}</div>`).join("")}
+      ${badN ? `<div class="mt-warn info">${badN} 条未通过校验，需人工核实后才能落督办。</div>` : ""}
       ${noticeBlock}
       ${!hasText ? "" : (items.length ? rows : `<div class="mt-empty">还没有解析。点「解析议定事项」让模型从原文里抽——原文没写的不会被补。</div>`)}
       ${items.length ? `<p class="mt-note" style="margin-top:14px">只有「可落库」的条目能被勾选；未通过校验的要先改字段</p>` : ""}
@@ -13401,8 +13431,16 @@ function bindMeetDetail() {
         if (!d.ok) { toast("保存失败：" + (d.error || "未知错误")); return; }
         const m = await (await fetch("/api/meetings/" + encodeURIComponent(MT.current))).json();
         if (m.ok) { MT.notices = m.notices || MT.notices; renderMeetDetail(m.meeting); }
-        const first = (d.item.verify.issues || [])[0];
-        toast(d.item.verify.status === "ok" ? "已通过校验，可勾选落库" : "仍有问题：" + (first ? first.detail : "待核实"));
+        // 左侧卡片上的「N 条事项 / N 条待核实」是服务端算的，改完必须重取 ——
+        // 只重绘右边详情的话，卡片会一直显示改之前那个数，看起来像没保存成功。
+        await refreshMeetList();
+        const all = d.item.verify.issues || [];
+        const tip = all.filter((i) => i.level !== "warn")[0] || all[0];
+        toast(
+          d.item.verify.status === "ok"
+            ? (tip ? "已可勾选落库，提示：" + tip.detail : "已通过校验，可勾选落库")
+            : "仍有问题：" + (tip ? tip.detail : "待核实")
+        );
       } catch (e) {
         toast("保存失败：" + e.message);
       }
@@ -13423,6 +13461,8 @@ function bindMeetDetail() {
       if (!d.ok) { toast("解析失败：" + (d.detail || d.error || "未知错误")); return; }
       MT.sel = new Set();
       renderMeetDetail(d.meeting);
+      // 同上：解析会改条数和待核实数，左侧卡片不重取就一直是旧数字
+      await refreshMeetList();
       const okN = (d.meeting.items || []).filter((i) => i.verify?.status === "ok").length;
       toast(`抽出 ${(d.meeting.items || []).length} 条，其中 ${okN} 条通过校验`);
     } catch (e) {
