@@ -1,0 +1,43 @@
+[Unit]
+Description=oc-gov AI 市长工作台
+Documentation=file://__DIR__/DEPLOY.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+Group=__USER__
+WorkingDirectory=__DIR__
+
+# 监听地址与端口在 config/local.env 里（程序启动时自己读），这里不用重复设
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONIOENCODING=utf-8
+Environment=PYTHONUTF8=1
+# 语义检索的模型权重放这里（装 fastembed 时才需要），避免落在 /home 被 ProtectHome 挡住
+Environment=HF_HOME=__DIR__/models/hf
+
+# 端口是第 1 个参数；OCGOV_PORT 只在没给参数时生效
+ExecStart=__DIR__/.venv/bin/python -X utf8 __DIR__/app/main.py __PORT__
+
+# 架构约束：单进程、单实例。绝不能配多 worker、也不能开两份 ——
+# 状态是 data/ 下的 JSON，两个进程会互相覆盖。
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+
+# 崩溃时把最后一段输出留在 journal 里，便于查「首次口令」「端口占用」
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=oc-gov
+
+# 只允许写自己的目录，其余只读。data/ 与 config/local.env 都在这里。
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ReadWritePaths=__DIR__
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

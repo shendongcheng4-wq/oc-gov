@@ -21,6 +21,7 @@ HTTP 层只管三件事：校验入参、调 core、把异常映射成状态码�
 from __future__ import annotations
 
 import base64
+import gzip
 import json
 import mimetypes
 import os
@@ -1244,14 +1245,81 @@ class Handler(BaseHTTPRequestHandler):
             print(f"[workbench] {line}", flush=True)
 
     # ---------------- 基础设施 ----------------
+    # 响应压缩。这条链路经常是「公网小带宽入口 → 本机 8090」：首页是一整份
+    # 近 1 MB 的内联 HTML，接口 JSON 动辄 20 KB 起，全部裸传的话打开一次页面
+    # 要十几秒。这一段只要抖一下，浏览器对 fetch 只会抛一句
+    # TypeError: Failed to fetch —— 页面上就成了「日程读取失败：Failed to fetch」。
+    # 文本类响应压一遍普遍到 1/6，是这一层最便宜也最有效的修法。
+    _GZIP_MIN = 512          # 更小的响应压了反而更慢，不值得
+    _GZIP_PREFIX = (
+        "application/json",
+        "application/javascript",
+        "application/xml",
+        "text/",
+        "image/svg+xml",
+    )
+    # 首页压缩结果按 (mtime, size) 缓存：970 KB 压一次几十毫秒，重压没必要。
+    _GZIP_CACHE: dict[str, tuple[float, int, bytes]] = {}
+    _GZIP_CACHE_LOCK = threading.Lock()
+
+    def _accepts_gzip(self) -> bool:
+        return "gzip" in str(self.headers.get("Accept-Encoding") or "").lower()
+
+    def _send_body(
+        self,
+        body: bytes,
+        content_type: str,
+        status: int = 200,
+        cache: str = "no-store",
+        etag: str = "",
+        gz_key: tuple[str, float, int] | None = None,
+    ) -> None:
+        """统一的响应出口：带上压缩、ETag 与缓存策略。
+
+        所有走文本的响应（JSON / HTML）都从这里出去，别再各写一份
+        send_header —— 两处写法迟早会有一处忘了 Content-Length。
+
+        gz_key = (路径, mtime, size)：静态文件按内容版本缓存压缩结果，
+        内容一变 mtime 就变，缓存自然失效。
+        """
+        payload = body
+        gz: bytes | None = None
+        ctype = content_type.split(";")[0].strip().lower()
+        compressible = any(ctype.startswith(p) for p in self._GZIP_PREFIX)
+        if status == 200 and compressible and len(body) >= self._GZIP_MIN and self._accepts_gzip():
+            if gz_key:
+                with self._GZIP_CACHE_LOCK:
+                    hit = self._GZIP_CACHE.get(gz_key[0])
+                if hit and hit[0] == gz_key[1] and hit[1] == gz_key[2]:
+                    gz = hit[2]
+            if gz is None:
+                gz = gzip.compress(body, 6)
+                if gz_key:
+                    with self._GZIP_CACHE_LOCK:
+                        self._GZIP_CACHE[gz_key[0]] = (gz_key[1], gz_key[2], gz)
+            # 压缩反而变大（极小响应或已经压过的内容）就别发
+            if len(gz) >= len(body):
+                gz = None
+
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", cache)
+        if etag:
+            self.send_header("ETag", etag)
+        if compressible:
+            self.send_header("Vary", "Accept-Encoding")
+        if gz is not None:
+            self.send_header("Content-Encoding", "gzip")
+            payload = gz
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        self.wfile.write(payload)
+
     def _json(self, payload: object, status: int = 200) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        self._send_body(body, "application/json; charset=utf-8", status)
 
     def _body(self, max_bytes: int = _MAX_JSON_BODY) -> dict:
         try:
@@ -1531,16 +1599,34 @@ class Handler(BaseHTTPRequestHandler):
         }
 
     def _serve_file(self, path: Path, content_type: str) -> None:
-        if not path.exists():
+        """发一份静态文件。
+
+        原来这里写的是 Cache-Control: no-store —— 首页近 1 MB，等于每次刷新都
+        整份重传一遍，走公网小带宽入口时十几秒才出得来，中间断一次就是白屏。
+        改成 no-cache + ETag：浏览器留着副本，但每次都回源核对，没变就 304
+        （几百字节），改了就自动拿新的，既不卡也不给你看旧版本。
+        """
+        try:
+            st = path.stat()
+        except OSError:
             self.send_error(404)
             return
+        etag = f'W/"{int(st.st_mtime)}-{st.st_size}"'
+        if str(self.headers.get("If-None-Match") or "").strip() == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            return
         body = path.read_bytes()
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        self._send_body(
+            body,
+            content_type,
+            200,
+            cache="no-cache",
+            etag=etag,
+            gz_key=(str(path), float(int(st.st_mtime)), float(st.st_size)),
+        )
 
     def _delete_ok(self, ok: bool, **extra) -> None:
         self._json({"ok": ok, **extra})
@@ -4718,7 +4804,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8090
+    # 监听地址/端口：命令行 > 环境变量 > 默认。
+    # 默认仍然只有 127.0.0.1 —— 单进程、JSON 落盘的架构不适合直接暴露在公网，
+    # 对外一律走 Nginx 反代（见 deploy/）。只有确认过网络边界时才用 OCGOV_HOST=0.0.0.0。
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("OCGOV_PORT") or 8090)
+    host = os.environ.get("OCGOV_HOST") or "127.0.0.1"
 
     # 口令引导：代码里没有内置口令（仓库公开，写死的默认口令等于没有口令）。
     # 环境变量 > 已有记录 > 全新安装随机生成一个、只在这里打印一次。
@@ -4748,9 +4838,9 @@ def main() -> None:
     if dropped:
         print(f"材料库：清掉 {dropped} 份过期材料", flush=True)
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    httpd = ThreadingHTTPServer((host, port), Handler)
     info = modelcfg.llm_info()
-    print(f"AI 市长工作台已启动： http://127.0.0.1:{port}", flush=True)
+    print(f"AI 市长工作台已启动： http://{host}:{port}", flush=True)
     if claimed:
         print(f"会话归属：{claimed} 条历史会话已归入默认身份（{people.resolve(None)}）", flush=True)
     print(f"数据期次 {wb.md.latest_available()}；待披露 {wb.md.pending_periods() or '无'}", flush=True)
