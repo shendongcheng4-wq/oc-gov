@@ -10819,6 +10819,17 @@ function openCalModal() {
 }
 function closeCalModal() { $("#calModal").classList.remove("on"); }
 
+/* 切回这个标签页时，如果面板还停在「读取失败」上，顺手再拉一次：
+   用户切走那一会儿链路恢复了，回来不该还得自己找按钮。 */
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  const m = $("#calModal");
+  if (!m || !m.classList.contains("on")) return;
+  if (!document.querySelector("#calBody [data-calretry]")) return;
+  refreshCal();
+});
+
+
 /* ---------------- 材料助手 ----------------
    两段式生成：先用规则版秒出纸面，模型版到了再替换「下一步」一节。
    材料本身是确定的（数字和事项都来自服务端），只有那一节会变，所以不需要转圈等模型。 */
@@ -12028,32 +12039,80 @@ function dcRenderBulletinPaper() {
 }
 
 
+/* ---------------- 日程请求：慢链路下的重试 ----------------
+   后端 /api/schedule 是一次几毫秒的纯读（本地量过 2 ms），真正会失败的是
+   「浏览器 → 公网入口」这一段：带宽小的时候一次请求能拖十几秒，链路中间断流，
+   fetch 只会抛一句 TypeError: Failed to fetch —— 这句话对用户没有信息量，
+   面板就死在那一行字上，只能重开弹窗。所以这里做三件事：
+   1) 单次请求 15 秒上限，别让面板无限转圈；
+   2) 失败自动再试两次（纯读接口，重试没有副作用）；
+   3) 三次都不成才把「重试」按钮摆出来，并且切回标签页时顺手再拉一次。 */
+const CAL_TIMEOUT = 15000;
+
+async function calFetchSchedule(tries = 3) {
+  let last = null;
+  for (let i = 0; i < tries; i++) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), CAL_TIMEOUT);
+    try {
+      const res = await fetch("/api/schedule?days=14", {
+        headers: { "X-Person-Id": PID.get() },
+        signal: ac.signal,
+        cache: "no-store",
+      });
+      const d = await res.json();
+      if (!d.ok) throw new Error(d.error || "读取失败");
+      return d;
+    } catch (e) {
+      last = e;
+      if (i < tries - 1) await new Promise((r) => setTimeout(r, 500 * (i + 1)));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw last || new Error("网络不通");
+}
+
+/* 把底层错误翻成一句人话。Failed to fetch 是浏览器在「连接被掐断 / 请求被掐断」
+   时的统一措辞，用户看不懂，也没法据此行动 —— 告诉他点重试就够了。 */
+function calErrText(e) {
+  if (!e) return "网络不通";
+  if (e.name === "AbortError") return "请求超时（链路太慢）";
+  if (e instanceof TypeError) return "网络断了，点重试再取一次";
+  return e.message || String(e);
+}
+
 async function refreshCal() {
   const seq = ++CAL.seq;
   CAL.brief = null;
   CAL.pending = true;
+  let d = null;
   try {
-    const res = await fetch("/api/schedule?days=14", { headers: { "X-Person-Id": PID.get() } });
-    const d = await res.json();
-    if (!d.ok) throw new Error(d.error || "读取失败");
-    if (seq !== CAL.seq) return;
-    CAL.data = d;
-    renderAgenda();
+    d = await calFetchSchedule();
   } catch (e) {
     if (seq !== CAL.seq) return;
     CAL.pending = false;
-    $("#calBody").innerHTML = `<div class="cal-empty">日程读取失败：${esc(e.message)}</div>`;
+    $("#calBody").innerHTML = `<div class="cal-empty">日程读取失败：${esc(calErrText(e))}
+      <button class="mini" data-calretry="1">重试</button></div>`;
     return;
   }
+  if (seq !== CAL.seq) return;
+  CAL.data = d;
+  renderAgenda();
   loadCalBrief(seq);
 }
 
 async function loadCalBrief(seq) {
+  // 简报要走模型（3~6 秒，慢的时候更久）。给一个上限：模型卡住时
+  // 面板不能一直停在「AI 正在写…」——超时就退回规则版那句，页面照样能用。
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 60000);
   try {
     const res = await fetch("/api/schedule/brief", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Person-Id": PID.get() },
       body: JSON.stringify({ days: 14 }),
+      signal: ac.signal,
     });
     const d = await res.json();
     if (seq !== CAL.seq) return;
@@ -12061,6 +12120,8 @@ async function loadCalBrief(seq) {
   } catch (e) {
     if (seq !== CAL.seq) return;
     CAL.brief = null;
+  } finally {
+    clearTimeout(timer);
   }
   if (seq !== CAL.seq) return;
   CAL.pending = false;
@@ -15522,6 +15583,9 @@ document.addEventListener("click", (e) => {
 
   const ovcard = e.target.closest("[data-ovitem]");
   if (ovcard) return showOvItem(ovcard.dataset.ovitem);
+
+  // 日程读取失败后的「重试」：链路抖一下不该逼用户关弹窗重开
+  if (e.target.closest("[data-calretry]")) return refreshCal();
 
   // 日程条目：点开就跳到它真正的出处（台账 / 会议），日程本身不做第二次状态。
   // 在日程里「签收」「办结」等于又造一套状态机，两边一定会打架。
