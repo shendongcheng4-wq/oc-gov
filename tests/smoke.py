@@ -7032,6 +7032,20 @@ def test_http(port: int | None = None) -> None:
                   and all(t.get("id") != mttid for t in get("/api/threads").get("items") or []),
                   f"会议 {len(get('/api/meetings').get('items') or [])} vs {before}")
 
+    # 删不存在的会议要 404。core 里的 delete 对不存在的 id 也返回 True（「删完确实
+    # 没有」），一路透出 200 会让面板把「本来就没有」显示成「已删除」—— 用户以为
+    # 删掉了一场并不存在的会。与 PATCH .../items/<iid> 的 404 语义对齐。
+    if sid:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(
+                f"{base}/api/meetings/m_not_exist_at_all", headers={**AUTH}, method="DELETE"), timeout=10) as r:
+                got = json.loads(r.read().decode("utf-8"))
+            check("删除不存在的会议返回 404", False, f"居然 200：{str(got)[:60]}")
+        except urllib.error.HTTPError as e:
+            check("删除不存在的会议返回 404", e.code == 404, f"code={e.code}")
+    else:
+        print("  SKIP  删除不存在会议的 404 用例需要 OCGOV_PASSWORD")
+
     models = get("/api/models")
     check("/api/models 有 resolved 列表", isinstance(models.get("resolved"), list), str(type(models.get("resolved"))))
     check(
@@ -9239,6 +9253,13 @@ def test_frontend_live() -> None:
     check(
         "问答走真实流式接口",
         'fetch("/api/ask/stream"' in html and "res.body.getReader()" in html,
+        "",
+    )
+    # 删除会议时后端可能回 meeting_not_found（别人已经删了 / 面板停在过期记录上）。
+    # 页面要自己刷新列表并说人话，不能把这个英文码丢给 handleWriteDeny 弹给人看。
+    check(
+        "删除过期会议时刷新列表而不是弹错误码",
+        'd.error === "meeting_not_found"' in html and "已经不在了" in html,
         "",
     )
 

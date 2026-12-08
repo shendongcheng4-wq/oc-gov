@@ -3106,6 +3106,12 @@ class Handler(BaseHTTPRequestHandler):
 
             parts = _parts(path, "/api/meetings/")
             if len(parts) == 1:
+                # 删不存在的会议要如实回 404。core 里 delete 对不存在的 id 返回 True
+                # （「删完确实没有」），直接透出会让界面把「本来就没有」显示成「已删
+                # 除」，用户以为删掉了一场并不存在的会。与 PATCH .../items/<iid> 的
+                # item_not_found 404 保持一致的语义。
+                if meetings.get(parts[0]) is None:
+                    return self._json({"ok": False, "error": "meeting_not_found"}, 404)
                 return self._delete_ok(meetings.delete(parts[0]))
 
             # ---- 督办：删一份还没报送过的佐证原件 ----

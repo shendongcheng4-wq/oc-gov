@@ -13440,7 +13440,18 @@ function bindMeetDetail() {
   if (delBtn) delBtn.onclick = async () => {
     if (!confirm("删除这份会议记录？（已落督办的事项不会被删）")) return;
     const d = await (await fetch("/api/meetings/" + encodeURIComponent(MT.current), { method: "DELETE", headers: authHeaders() })).json();
-    if (!d.ok) return handleWriteDeny(d);
+    if (!d.ok) {
+      // 已经被别人删掉（或面板停在一条过期的记录上）：这不是错误，只是列表该刷新了。
+      // 直接丢给 handleWriteDeny 会把 `meeting_not_found` 这个英文码弹给人看。
+      if (d.error === "meeting_not_found") {
+        MT.current = null;
+        await refreshMeetList();
+        newMeetingForm();
+        toast("这份会议记录已经不在了，列表已刷新");
+        return;
+      }
+      return handleWriteDeny(d);
+    }
     MT.current = null;
     await refreshMeetList();
     newMeetingForm();
