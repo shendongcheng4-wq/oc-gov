@@ -9227,6 +9227,39 @@ def test_schedule() -> None:
         cal.llmclient.chat_json = lambda *a, **k: {"data": {"brief": "今天" + "。" * 90, "why": {}}, "model": "stub"}
         long = cal.brief("mayor", 14)
         check("超长简报被丢弃", long["degraded"] is True and "长度" in (long.get("note") or ""), str(long.get("note")))
+
+        # 句子被数字闸判死时，已经过闸的理由要照用：一句话写坏了不该连坐十几条
+        today_items = [i for i in flat if i["date"] == today.isoformat()]
+        tid = today_items[0]["id"]
+        good_why = "按台账顺序先办这一件"
+        cal.llmclient.chat_json = lambda *a, **k: {
+            "data": {"brief": "今天有 99 件事要办", "why": {tid: good_why}}, "model": "stub"}
+        mixed = cal.brief("mayor", 14)
+        check(
+            "句子被丢、合格的理由仍保留",
+            mixed["source"] == "rule" and mixed["why_source"] == "model"
+            and mixed["why"].get(tid) == good_why
+            and "理由" in (mixed.get("note") or ""),
+            f"{mixed.get('source')}/{mixed.get('why_source')}/{mixed.get('why') and mixed['why'].get(tid)}/{mixed.get('note')}",
+        )
+
+        # 件数合计要给到模型：模型想说「9 件待签收」时得有个可引用的出处，
+        # 否则它只能自己数，数了就被当成「算合计」整句丢掉。
+        seen: dict = {}
+
+        def _spy(sys_p, user_c, **kw):
+            seen["payload"] = json.loads(user_c)
+            return {"data": {"brief": "先办逾期那件，会后补报进展。", "why": {}}, "model": "stub"}
+
+        cal.llmclient.chat_json = _spy
+        cal.brief("mayor", 14)
+        counts = (seen.get("payload") or {}).get("counts") or {}
+        want_sign = sum(1 for i in flat[:12] if i["kind"] == "sign")
+        check(
+            "件数合计带上各类件数",
+            counts.get("sign") == want_sign and counts.get("today") == data["summary"]["today"],
+            str(counts),
+        )
     finally:
         cal.llmclient.chat_json, cal.llmclient.available = real_chat, real_avail
 

@@ -12165,7 +12165,10 @@ function calRuleBrief(d) {
 
 function calBriefHtml(b, d, pending) {
   const model = b && b.source === "model";
-  const src = pending ? "AI 正在写…" : model ? "AI 生成" : "按台账排序";
+  /* 句子和逐条理由分开标：句子被数字闸丢回去时，理由仍是模型写的，
+     这时整体说「按台账排序」就把 AI 写的理由说成了台账的。 */
+  const whyAi = b && (b.why_source || b.source) === "model";
+  const src = pending ? "AI 正在写…" : model ? "AI 生成" : whyAi ? "按台账排序 · 理由 AI 写" : "按台账排序";
   const text = b && b.brief ? b.brief : calRuleBrief(d);
   const note = b && b.note ? `<div class="note">${esc(b.note)}</div>` : "";
   return `<div class="cal-brief" id="calBrief">
@@ -12345,7 +12348,7 @@ function applyBrief() {
   const holder = $("#calBrief");
   if (holder) holder.outerHTML = calBriefHtml(CAL.brief || { source: "rule", brief: calRuleBrief(d), why: {} }, d, false);
   const why = (CAL.brief && CAL.brief.why) || {};
-  const model = !!CAL.brief && CAL.brief.source === "model";
+  const model = !!CAL.brief && (CAL.brief.why_source || CAL.brief.source) === "model";
   document.querySelectorAll("#calBody [data-calwhy]").forEach((el) => {
     const t = why[el.dataset.calwhy];
     const ai = !!t && model;

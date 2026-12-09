@@ -13,8 +13,9 @@
 现在只有一个方向：**账上有时间的事，才会出现在日程里。**
 
 **模型只做两件事**：写一句今日重点，给今天的事排个理由。
-它不能新增事项、不能改时间、不能算天数——凡出现清单里没有的数字，整段丢弃
-（和专家解读同一道闸）。模型不可用时退回规则文案，页面上如实标注。
+它不能新增事项、不能改时间、不能算天数——凡出现清单里没有的数字，那句就丢弃
+（和专家解读同一道闸）。句子和逐条理由是**分开判**的：句子被判死时，已经过闸的
+理由照用，不至于一句话带走十几条。模型不可用时退回规则文案，页面上如实标注。
 
 身份口径与工作台完全一致（`core/people.py`）：分管单位派生 + 本人手动跟进。
 两边如果各写一套过滤，同一个人会在工作台看到 5 件、在日程看到 3 件，没人能解释差在哪。
@@ -455,14 +456,15 @@ def build(person_id: str | None = "mayor", days: int = WINDOW_DEFAULT) -> dict[s
 # --------------------------------------------------------------------------
 # 对外：AI 简报（模型只写话，不排期）
 # --------------------------------------------------------------------------
-_SYS = """你是市长办公室的日程参谋。输入是一份已经算好的日程清单（JSON），你要做两件事：
+_SYS = """你是市长办公室的日程参谋。输入是一份已经算好的日程清单（JSON：counts 是各类事项的件数，events 是逐条事项），你要做两件事：
 
 1. 写一句「今日重点」，不超过 60 个字，说清今天先办哪一件、为什么。
 2. 给「今天」的每件事写一句不超过 30 个字的理由，说清它在今天的排序位置。
 
 硬规则（违反任何一条，你的输出会被整段丢弃）：
 - 只能使用清单里出现过的事项、单位、日期、状态、进度。
-- 只能使用清单里出现过的数字，不许自己算天数、算比例、算合计。
+- 只能使用清单里出现过的数字，不许自己算天数、算比例。件数合计只能引用 counts
+  里给出的数字；counts 里没有的种类，不要自己去数 —— 数错了整句会被丢掉。
 - 状态词（待签收 / 待审核 / 已逾期 / 补报进展 / 办结时限）照抄，不要改写成近义词。
 - 不许新增清单里没有的事项或建议去问别人。
 - 不用「建议」「可以考虑」「或许」这类词，直接下判断。
@@ -498,6 +500,9 @@ def brief(person_id: str | None = "mayor", days: int = WINDOW_DEFAULT, *, use_mo
         "brief": rule["brief"],
         "why": rule["why"],
         "source": "rule",
+        # 句子和逐条理由可以来自不同引擎（句子被数字闸判死、理由合格时就是混着的），
+        # 所以来源分开标：只写一个 source，界面会把 AI 写的理由标成「按台账」。
+        "why_source": "rule",
         "degraded": True,
         "model": None,
         "agenda": {"today": agenda["today"], "summary": agenda["summary"]},
@@ -513,10 +518,21 @@ def brief(person_id: str | None = "mayor", days: int = WINDOW_DEFAULT, *, use_mo
 
     # 只喂今天 + 最近几天，别把两周的清单整包塞进去：上下文越长，「编一条」的概率越高
     picked = [e for g in agenda["groups"] for e in g["items"]][:12]
+    # 件数合计要给到模型，否则它想说「还有 9 件待签收」只能自己数，数了就是「算合计」，
+    # 整句话被数字闸丢掉 —— 而这句话本身一个字都没编。只数它看得见的这 12 条，
+    # 免得放行一个它根本数不出来的数字。
+    counts: dict[str, int] = {
+        "today": agenda["summary"]["today"],
+        "overdue": agenda["summary"]["overdue"],
+    }
+    for e in picked:
+        if e["kind"] == "overdue":
+            continue  # 逾期沿用窗口内的合计，不按这 12 条重算
+        counts[e["kind"]] = counts.get(e["kind"], 0) + 1
     payload = {
         "today": agenda["today"],
         "now": agenda["now"],
-        "counts": {"today": agenda["summary"]["today"], "overdue": agenda["summary"]["overdue"]},
+        "counts": counts,
         "events": [
             {
                 "id": e["id"],
@@ -548,19 +564,6 @@ def brief(person_id: str | None = "mayor", days: int = WINDOW_DEFAULT, *, use_mo
     ids = {e["id"] for e in picked}
 
     dropped: list[str] = []
-    # 长度也卡一道：模型偶尔会把简报写成一段话，超过 80 字就不是「一句重点」了
-    if not text or len(text) > 80 or _nums(text) - allowed:
-        if not text:
-            base["note"] = "模型未给出简报，已退回规则排序"
-        elif len(text) > 80:
-            base["note"] = "模型简报超过一句的长度，已丢弃"
-        else:
-            # 数字闸：宁可显示规则文案，也不显示「3 天前该办完」这种模型自己算出来的话
-            base["note"] = "模型输出含清单外的数字，已丢弃"
-        if text:
-            dropped.append("brief")
-        return base
-
     why: dict[str, str] = {}
     for k, v in why_in.items():
         v = str(v or "").strip()
@@ -569,7 +572,38 @@ def brief(person_id: str | None = "mayor", days: int = WINDOW_DEFAULT, *, use_mo
                 dropped.append(k)
             continue
         why[k] = v
-    # 模型漏掉的今天事项用规则理由补上，不留空行
+
+    # 长度也卡一道：模型偶尔会把简报写成一段话，超过 80 字就不是「一句重点」了
+    note = ""
+    if not text:
+        note = "模型未给出今日重点，已退回规则排序"
+    elif len(text) > 80:
+        note = "模型简报超过一句的长度，已丢弃"
+    elif _nums(text) - allowed:
+        # 数字闸：宁可显示规则文案，也不显示「3 天前该办完」这种模型自己算出来的话
+        note = "模型输出含清单外的数字，已丢弃"
+
+    # 逐条理由的闸先跑、单独判：一句话写坏了不该连坐十几条合格的理由。
+    # 以前这里先判句子再解析理由，结果是「模型明明调通了、界面上却什么都没变」。
+    if note:
+        if text:
+            dropped.append("brief")
+        out = {
+            **base,
+            "note": note,
+            "dropped": dropped,
+            "model": res.get("model"),
+            "model_ref": res.get("model_ref"),
+        }
+        if why:
+            for e in todays:
+                why.setdefault(e["id"], e["why"])
+            out["note"] = f"{note}；今日逐条理由仍用 AI 写的"
+            out["why"] = why
+            out["why_source"] = "model"
+        return out
+
+    # 模型漏掉的今天事项用规则理由补上，不留空行（模型的理由已经过闸，不会被覆盖）
     for e in todays:
         why.setdefault(e["id"], e["why"])
 
@@ -578,6 +612,7 @@ def brief(person_id: str | None = "mayor", days: int = WINDOW_DEFAULT, *, use_mo
         "brief": text,
         "why": why,
         "source": "model",
+        "why_source": "model",
         "degraded": False,
         "model": res.get("model"),
         "model_ref": res.get("model_ref"),
