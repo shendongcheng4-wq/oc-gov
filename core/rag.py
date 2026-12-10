@@ -776,6 +776,28 @@ def create_base(
     return base
 
 
+def ensure_base(
+    name: str,
+    description: str = "",
+    *,
+    kind: str = "",
+    label: str = "",
+) -> dict[str, Any]:
+    """按库名取库，没有就建。
+
+    `create_base` 遇到重名会抛错，而导入器每次跑都会「取或建」——每个调用方
+    自己先遍历再判断，迟早漏一处。库已存在时**不改** `kind/label`：归类可能
+    是人在面板上手工调过的，一次导入不该把它盖回默认值。
+    """
+    clean = str(name or "").strip()
+    if not clean:
+        raise ValueError("分类库名称不能为空")
+    for b in _state()["bases"]:
+        if b["name"] == clean:
+            return b
+    return create_base(clean, description, kind=kind, label=label)
+
+
 def resolve_bases(names_or_ids: list[str] | tuple[str, ...] | None) -> list[str]:
     """把「库名或库 id」解析成现存库 id：保序、去重、解析不到的直接跳过。
 

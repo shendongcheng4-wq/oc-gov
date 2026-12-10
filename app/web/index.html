@@ -2239,11 +2239,13 @@ html.embedded .drawer{top:0;height:100%}
 /* 法条不占第五个语义色：四个颜色已经分给口径/台账/议定/会议，再加一个就分不清了。
    它靠「深一档的底 + 加粗」区分 —— 法规是依据，读起来该比记录更重。 */
 .kl-kind.lawbook{background:var(--surface-3);color:var(--ink);font-weight:600}
-/* 采集入库的分类库（法律法规 / 制度规范 / 政策动态 / 重点领域）：中性**实底**。
+/* 采集入库的域库（经济运行 / 招商引资 / 重大项目 / 社会治理 / 民生保障 /
+    生态环境 / 综合政策）：中性**实底**。
    这些是系统采集、按归类固化进库的材料，跟法条一样是「库里的东西」，不是谁随手
-   传上来的杂文件。原先统一按 `.file` 画虚线，结果四个分类库看上去都像没做完的
+   传上来的杂文件。原先统一按 `.file` 画虚线，结果几个分类库看上去都像没做完的
    占位框 —— 虚线在界面语言里的意思是「临时的、可能不在了」，用在这里是错的。 */
-.kl-kind.law,.kl-kind.rule,.kl-kind.news,.kl-kind.keyarea{
+.kl-kind.economy,.kl-kind.investment,.kl-kind.project,.kl-kind.society,
+.kl-kind.livelihood,.kl-kind.eco,.kl-kind.general{
   background:var(--surface-3);color:var(--muted)
 }
 /* 只有用户自己传的杂文件才是虚线：来路不明、随时可删，视觉上就该比库里固化的
@@ -14789,7 +14791,9 @@ function kbSrc(it) {
 const KB_SRC = {
   sys: { label: "系统记录", note: "指标口径 / 督办台账 / 会议记录，带编号可回原处" },
   law: { label: "法规条文", note: "按条解析的法规原文，引用到第几条" },
-  doc: { label: "上传文档", note: "人传的文件，长期保存，问答可召回原文" },
+  // 第三组不再是「人传的文件」：分类库按参谋域建之后，采集回来的法规全文、
+  // 制度与解读都落在这里，人自己传的只是其中一部分。
+  doc: { label: "政策原文", note: "按参谋域归档的法规全文、制度与解读，问答可召回原文" },
 };
 
 /* 清单和详情顶上那一行时间：优先用条目自己的业务时间（台账最近一笔、会议召开

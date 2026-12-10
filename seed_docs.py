@@ -35,13 +35,16 @@
     只做了一件事：原文太长，节选。节选处用「……」标出，不改写、不改数字。
     省级公报的数只代表江苏全省，文件里已单独注明，不能当溧阳市数用。
 
-为什么库名还叫「生态环境政策」「城市更新政策」「政务热线与营商环境」：
+为什么库按参谋域建（经济运行 / 民生保障 / 生态环境 / 综合政策）：
 
-    这三个名字绑在参谋域上（core/experts.py 与 experts/*/expert.md 的 bases），
-    改名会让参谋挂不上库。库的描述已经改成「官网原文」，界面上看得出装的是什么。
+    演示数据和采集回来的政策原文走同一套归类：一份文件只归一个域，专家域
+    （core/experts.py 的 `domain.bases`）直接绑域库。早先按「生态环境政策 /
+    城市更新政策 / 政务热线与营商环境」这类专题名建库，专题名和参谋域对不上 ——
+    「政务热线与营商环境」里装的其实是经济运行分析会和统计月报，绑给社会治理
+    参谋就读错了。
 
 另外两个库（「重点领域公开」「政府信息公开」）不在这里，见 `seed_govinfo.py`：
-它们装的是政务公开栏目的条目索引，不绑参谋域。
+它们装的是政务公开栏目的条目索引，大多没有明确的参谋归属，按条目逐份归域。
 """
 
 from __future__ import annotations
@@ -53,6 +56,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "core"))
 
+import domain_kb  # noqa: E402
+import domain_router  # noqa: E402
 import rag  # noqa: E402
 
 
@@ -329,6 +334,17 @@ GDP,亿元,1300.07,5.8,1-9月累计
 参加会议。
 """ + TAIL
 
+    return [
+        ("2026年1-9月溧阳市国民经济主要指标.csv", "text/csv", stat19.encode("utf-8")),
+        ("2026年1-6月溧阳市6项国民经济主要指标.csv", "text/csv", stat16.encode("utf-8")),
+        ("2026年1-9月溧阳市国民经济主要指标完成情况表.md", "text/markdown", note19.encode("utf-8")),
+        ("市政府经济运行分析会会议情况（2026-11-25）.md", "text/markdown", meeting.encode("utf-8")),
+    ]
+
+
+def report_docs() -> list[tuple[str, str, bytes]]:
+    """政府工作报告是全域文件：正文里经济、民生、治理都写到了，按「正文提到什么
+    就归哪个域」判会随机落到某一域。它没有单一参谋归属，进「综合政策」。"""
     report = _head(
         "2026 年政府工作报告（节选）",
         org="溧阳市人民政府",
@@ -363,45 +379,65 @@ GDP,亿元,1300.07,5.8,1-9月累计
 （六个方面的具体任务，见《2026 年〈政府工作报告〉重点任务分解落实方案》
 溧政发〔2026〕1 号。）
 """ + TAIL
-
     return [
-        ("2026年1-9月溧阳市国民经济主要指标.csv", "text/csv", stat19.encode("utf-8")),
-        ("2026年1-6月溧阳市6项国民经济主要指标.csv", "text/csv", stat16.encode("utf-8")),
-        ("2026年1-9月溧阳市国民经济主要指标完成情况表.md", "text/markdown", note19.encode("utf-8")),
-        ("市政府经济运行分析会会议情况（2026-11-25）.md", "text/markdown", meeting.encode("utf-8")),
         ("2026年政府工作报告（节选）.md", "text/markdown", report.encode("utf-8")),
     ]
 
 
+# 演示库按**参谋域**建，不再按「生态环境政策 / 城市更新政策 / 政务热线与营商环境」
+# 这类专题名：专题名和参谋域对不上时，专家域要么绑错库、要么读不到（「政务热线与
+# 营商环境」那 5 份里，国民经济指标是经济的、民生实事是民生的，一个库绑给两位参谋
+# 就注定有人读错）。现在一份文件只归一个域，和采集回来的材料同一套规则。
 DEMO_BASES = [
-    ("生态环境政策", "省级生态环境状况公报要点（官网转载原文）", eco_docs),
-    ("城市更新政策", "2026 年度民生实事责任分解与项目清单（官网原文）", renewal_docs),
-    ("政务热线与营商环境", "经济运行分析会、统计月报与政府工作报告（官网原文）", service_docs),
+    ("economy", "经济运行分析会、统计月报（官网原文）", service_docs),
+    ("livelihood", "2026 年度民生实事责任分解与项目清单（官网原文）", renewal_docs),
+    ("eco", "省级生态环境状况公报要点（官网转载原文）", eco_docs),
+    (domain_router.GENERAL["id"], "政府工作报告（节选）", report_docs),
 ]
 
 
-def _existing() -> list[dict]:
-    names = {b[0] for b in DEMO_BASES}
-    return [b for b in rag.list_bases() if b["name"] in names]
+def _base_of(domain_id: str) -> dict | None:
+    name = domain_kb.name(domain_id)
+    return next((b for b in rag.list_bases() if b["name"] == name), None)
+
+
+def _demo_docs() -> list[tuple[str, dict, str, str, bytes]]:
+    """`(域 id, 库, 文件名, 类型, 内容)`，库不存在时给空壳。"""
+    out = []
+    for did, _desc, fn in DEMO_BASES:
+        base = _base_of(did) or {"id": "", "name": domain_kb.name(did)}
+        for fn_name, ctype, data in fn():
+            out.append((did, base, fn_name, ctype, data))
+    return out
+
+
+def _has_demo() -> bool:
+    for did, _desc, fn in DEMO_BASES:
+        base = _base_of(did)
+        if base is None:
+            continue
+        names = {d["name"] for d in rag.list_documents(base["id"])}
+        if any(fn_name in names for fn_name, _, _ in fn()):
+            return True
+    return False
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="写入「上传文档」的演示数据（三个库、九份文件）")
-    ap.add_argument("--force", action="store_true", help="先删除已有演示库再重建")
+    ap = argparse.ArgumentParser(description="写入「上传文档」的演示数据（四个域库、九份文件）")
+    ap.add_argument("--force", action="store_true", help="先删掉同名演示文件再重建")
     ap.add_argument("--dry-run", action="store_true", help="只打印，不写入")
     args = ap.parse_args()
 
-    existing = _existing()
     total = sum(len(fn()) for _, _, fn in DEMO_BASES)
-    print(f"[seed] 当前分类库 {len(rag.list_bases())} 个，其中演示库 {len(existing)} 个")
-    print(f"[seed] 将要写入 {len(DEMO_BASES)} 个库、{total} 份文件：")
-    for name, desc, fn in DEMO_BASES:
+    print(f"[seed] 当前分类库 {len(rag.list_bases())} 个")
+    print(f"[seed] 将要写入 {len(DEMO_BASES)} 个域库、{total} 份文件：")
+    for did, desc, fn in DEMO_BASES:
         docs = fn()
-        print(f"       · {name}（{len(docs)} 份）：{desc}")
+        print(f"       · {domain_kb.label(did)}（{did}，{len(docs)} 份）：{desc}")
         for fn_name, _, data in docs:
             print(f"           - {fn_name}  {len(data) / 1024:.1f} KB")
 
-    if existing and not args.force:
+    if _has_demo() and not args.force:
         print("[seed] 已有演示文档，跳过。要重建请加 --force。")
         return 0
 
@@ -409,30 +445,37 @@ def main() -> int:
         print("[seed] --dry-run，未写入。")
         return 0
 
-    if existing:
-        for b in existing:
-            rag.delete_base(b["id"])
-        print(f"[seed] 已删除 {len(existing)} 个旧演示库")
+    if args.force:
+        # 只删演示文件，**不删域库**：同一个域库里还可能有采集回来的政策原文，
+        # 删库会把它们一起带走。这是按域建库之后最容易被写成事故的一步。
+        for did, _desc, fn in DEMO_BASES:
+            base = _base_of(did)
+            if base is None:
+                continue
+            names = {fn_name for fn_name, _, _ in fn()}
+            for doc in rag.list_documents(base["id"]):
+                if doc["name"] in names:
+                    rag.delete_document(base["id"], doc["id"])
+                    print(f"[seed] - {base['name']} / {doc['name']}")
 
     if not rag.embedding_available():
         print("[seed] ! 向量模型不可用，将退回关键词索引（检索效果会差一些）")
 
     made_docs = 0
-    for name, desc, fn in DEMO_BASES:
-        base = rag.create_base(name, desc)
-        for fn_name, ctype, data in fn():
-            doc = rag.upload_document(base["id"], fn_name, data, content_type=ctype)
-            print(
-                f"[seed] + {base['name']} / {doc['name']}  "
-                f"{doc['chars']} 字 · {doc['chunk_count']} 块 · "
-                f"{'已向量化' if doc['embedded'] else '关键词索引'}"
-            )
-            made_docs += 1
+    for did, _base, fn_name, ctype, data in _demo_docs():
+        base = domain_kb.base_for(did)
+        doc = rag.upload_document(base["id"], fn_name, data, content_type=ctype)
+        print(
+            f"[seed] + {base['name']} / {doc['name']}  "
+            f"{doc['chars']} 字 · {doc['chunk_count']} 块 · "
+            f"{'已向量化' if doc['embedded'] else '关键词索引'}"
+        )
+        made_docs += 1
 
-    print(f"\n[seed] 完成：{len(DEMO_BASES)} 个库、{made_docs} 份文件")
-    print("[seed] 接下来：python app/main.py 8090  →  顶栏「知识库」→ 切到「上传文档」")
+    print(f"\n[seed] 完成：{len(DEMO_BASES)} 个域库、{made_docs} 份文件")
+    print("[seed] 接下来：python app/main.py 8090  →  顶栏「知识库」")
     print("[seed] 试试搜「城中村」「结直肠癌筛查」「1-9月」—— 会同时命中台账/会议与这些文件")
-    print("[seed] 清空：python seed_docs.py --force 前先删，或在界面上删这三个库")
+    print("[seed] 清空：python seed_docs.py --force（只删演示文件，不删域库）")
     return 0
 
 

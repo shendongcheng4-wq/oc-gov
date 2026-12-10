@@ -8,7 +8,7 @@ angle: 把空气质量和工业增速放在一起看：两者同向要问代价�
 domain:
   codes: [AQI_GOOD_DAYS]
   units: [市生态环境局]
-  bases: [生态环境政策]
+  bases: [生态环境]
 ---
 
 # 生态环境参谋

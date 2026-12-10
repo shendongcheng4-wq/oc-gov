@@ -21,6 +21,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -76,6 +77,8 @@ import numgate  # noqa: E402
 import oversight as ov  # noqa: E402
 import pdfdoc  # noqa: E402
 import rag as rag_mod  # noqa: E402
+import domain_kb as dom_kb  # noqa: E402
+import domain_router as dom_router  # noqa: E402
 import wemeet as wm_mod  # noqa: E402
 import workbench as wb  # noqa: E402
 from mockdata import DISCLOSURE_DAY, METRICS, latest_available, query_metric  # noqa: E402
@@ -83,6 +86,20 @@ from mockdata import DISCLOSURE_DAY, METRICS, latest_available, query_metric  # 
 from datetime import date, timedelta  # noqa: E402
 
 FAILS: list[str] = []
+
+
+def _tmpdir() -> str:
+    """建一个本进程可写的临时目录（用完即删）。
+
+    不用 `tempfile.mkdtemp`：它按 0700 建目录，在 Windows 沙箱里会被翻成
+    「只给 OWNER RIGHTS」，提权被过滤的进程随后写不进去（Errno 13）。
+    这里只是要个临时落脚点，显式 0777 才是本意。
+    """
+    import tempfile
+
+    p = Path(tempfile.gettempdir()) / f"ocgov-smoke-{uuid.uuid4().hex[:8]}"
+    p.mkdir(mode=0o777, parents=True, exist_ok=True)
+    return str(p)
 
 
 def check(name: str, cond: bool, detail: str = "") -> None:
@@ -1589,18 +1606,17 @@ def test_experts() -> None:
     by_id = {e["id"]: e for e in roster}
 
     # ---- 政策库绑定 ----
-    # 参谋读的不止系统记录：域里挂了分类库，就该去那个库里查原文。
-    # 这几条卡「挂上了 / 没乱挂」；下面 _expert_refs 那组卡「真的查了」。
-    check(
-        "生态参谋挂了生态环境政策库",
-        "生态环境政策" in ((by_id["eco"].get("domain") or {}).get("bases") or []),
-        str(by_id["eco"].get("domain"))[:80],
-    )
-    check(
-        "没挂库的参谋不自带政策库",
-        not ((by_id["investment"].get("domain") or {}).get("bases")),
-        str(by_id["investment"].get("domain"))[:80],
-    )
+    # 参谋读的不止系统记录：域里挂了分类库，就该去那个库里查原文。分类库按
+    # 参谋域建（core/domain_router），**每位分管参谋只绑自己的域库** —— 绑成
+    # 别人的库，他会拿另一域的政策原文当依据，界面上还看不出错。
+    # 下面 _expert_refs 那组卡「真的查了」。
+    want_bases = {
+        "economy": "经济运行", "investment": "招商引资", "project": "重大项目",
+        "society": "社会治理", "livelihood": "民生保障", "eco": "生态环境",
+    }
+    for eid, want in want_bases.items():
+        got = ((by_id[eid].get("domain") or {}).get("bases") or [])
+        check(f"{eid} 只绑本域库", got == [want], str(got))
     # 域里只有 bases（没 codes/units）表示「只读政策原文」，不是「读全域」。
     # 早先空 codes+units 会落到「不限」，只挂库的参谋会悄悄读全台账，看不出来。
     check(
@@ -1727,17 +1743,17 @@ def test_experts() -> None:
     )
 
     # ---- 挂了库，就得真的去库里查 ----
-    # 建一个和 expert.md 里同名的库（生态环境政策）、传一篇文档，生态参谋的
-    # 依据里必须出现这一篇；没挂库的招商参谋必须一条都没有。
+    # 建一个和 expert.md 里同名的库（生态环境）、传一篇文档，生态参谋的
+    # 依据里必须出现这一篇；招商参谋绑的是另一个库，必须一条都没有。
     # 只用库名不用库 id：库 id 换个数据目录就废了，专家卡里存的是名字。
-    tbase = rag_mod.create_base("生态环境政策", "参谋域测试，跑完即删")
+    tbase = rag_mod.create_base("生态环境", "参谋域测试，跑完即删")
     try:
         rag_mod.upload_document(
             tbase["id"],
             "入河排污口整治指引.md",
             "# 入河排污口\n\n排查整治要建立问题台账、逐项销号，2027 年底前完成。".encode("utf-8"),
         )
-        check("库名能解析成库 id", rag_mod.resolve_bases(["生态环境政策"]) == [tbase["id"]], "")
+        check("库名能解析成库 id", rag_mod.resolve_bases(["生态环境"]) == [tbase["id"]], "")
         check("解析不到的库直接跳过", rag_mod.resolve_bases(["没有这个库"]) == [], "")
         refs2 = ask_mod._expert_refs(
             "入河排污口排查整治进展",
@@ -1753,7 +1769,7 @@ def test_experts() -> None:
             str(eco_docs)[:80],
         )
         check(
-            "没挂库的参谋读不到政策原文",
+            "别的域的参谋读不到这一篇",
             all(r.get("kind") != "doc" for r in (refs2.get("investment") or [])),
             str(refs2.get("investment"))[:80],
         )
@@ -1762,7 +1778,7 @@ def test_experts() -> None:
         check("没有记录时仍明说本域无记录", "本域内没有相关记录" in ex._refs_block([]), "")
     finally:
         rag_mod.delete_base(tbase["id"])
-    check("库删掉后解析不到（不拿别的库顶上）", rag_mod.resolve_bases(["生态环境政策"]) == [], "")
+    check("库删掉后解析不到（不拿别的库顶上）", rag_mod.resolve_bases(["生态环境"]) == [], "")
 
     # 白名单只放行**标题**里的数字：记录名是专有名词，正文里的数字才是要拦的东西
     check(
@@ -2347,7 +2363,7 @@ def test_experts() -> None:
     check("MD 读回的 domain 与内置默认一致", not domain_drift, str(domain_drift))
 
     # 隔离环境里重放「旧 json 回退 + 自动迁移」路径
-    tmp = tempfile.mkdtemp(dir=str(ROOT / "data"))
+    tmp = _tmpdir()
     orig_dir, orig_file = ex.EXPERTS_DIR, ex.EXPERTS_FILE
     try:
         ex.EXPERTS_DIR = Path(tmp) / "experts"
@@ -2380,7 +2396,7 @@ def test_experts() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
     # save_experts 写回 MD 且删除留底（隔离环境）
-    tmp2 = tempfile.mkdtemp(dir=str(ROOT / "data"))
+    tmp2 = _tmpdir()
     orig_dir2 = ex.EXPERTS_DIR
     try:
         ex.EXPERTS_DIR = Path(tmp2)
@@ -2400,15 +2416,15 @@ def test_experts() -> None:
             [
                 {
                     "id": "a", "name": "甲", "avatar": "甲", "brief": "b", "focus": "f", "angle": "a",
-                    "domain": {"codes": [], "units": ["市生态环境局"], "bases": ["生态环境政策"]},
+                    "domain": {"codes": [], "units": ["市生态环境局"], "bases": ["生态环境"]},
                 },
                 {"id": "b", "name": "乙", "avatar": "乙", "brief": "b", "focus": "f", "angle": "a"},
             ]
         )
         dome = saved3[0].get("domain") or {}
-        check("域里的 bases 落盘不丢", dome.get("bases") == ["生态环境政策"], str(dome))
+        check("域里的 bases 落盘不丢", dome.get("bases") == ["生态环境"], str(dome))
         check("units 与 bases 并存", dome.get("units") == ["市生态环境局"], str(dome))
-        check("读回 MD 后 bases 仍在", ((ex.find("a") or {}).get("domain") or {}).get("bases") == ["生态环境政策"], "")
+        check("读回 MD 后 bases 仍在", ((ex.find("a") or {}).get("domain") or {}).get("bases") == ["生态环境"], "")
         # 删除 b：b 的目录应被移进 _removed/ 留底
         ex.save_experts([{"id": "a", "name": "甲", "avatar": "甲", "brief": "b", "focus": "f", "angle": "a"}])
         check("删除的专家进 _removed 留底", (ex.EXPERTS_DIR / "_removed" / "b" / "expert.md").is_file(), "")
@@ -6313,11 +6329,12 @@ def test_lawbook() -> None:
     # 阅读视图里的「看政策原文 / 看政策解读」：两侧都能跳，跳的是对端文档
     check("阅读视图有配对按钮", "看政策原文" in html and "看政策解读" in html
           and "data-pairdoc" in html and "lawpair" in html, "")
-    # 虚线在界面语言里表示「临时的、可能不在了」。四个采集入库的分类库原先一起被
+    # 虚线在界面语言里表示「临时的、可能不在了」。采集入库的域库原先一起被
     # 画成虚线框，看上去都像没做完的占位；虚线只该留给用户自己传的杂文件。
-    check("采集入库的四个分类库不再画虚线",
-          ".kl-kind.law,.kl-kind.rule,.kl-kind.news,.kl-kind.keyarea" in html
-          and ".kl-kind.doc,.kl-kind.file" not in html, "")
+    check("采集入库的域库不再画虚线",
+          ".kl-kind.economy,.kl-kind.investment,.kl-kind.project,.kl-kind.society,"
+          ".kl-kind.livelihood,.kl-kind.eco,.kl-kind.general" in html.replace("\n", "")
+          and ".kl-kind.doc{background:var(--surface-3);color:var(--muted);border:1px dashed" in html, "")
 
 
 def test_harness() -> None:
@@ -7404,10 +7421,12 @@ def test_http(port: int | None = None) -> None:
     else:
         print("  SKIP  服务里没有法条库，法条结构契约跳过")
 
-    # 制度规范 / 政策动态：两个新归类跟「法条」不同 —— 它们不是一份份书，而是
-    # 按章切、整篇切的文件。这里钉的是**位置说得出来**与**参考标得出来**：
-    # 前者让人知道命中在「四、时限规定」，后者防止把报道当规定引。
-    for kind_id, label in (("rule", "制度规范"), ("news", "政策动态")):
+    # 域库（经济运行 / 重大项目 / …）：chip 就是参谋域，按域收窄要只回本域；
+    # 同一库里既有制度也有解读，所以「位置说得出来」与「参考标得出来」按
+    # 卡片上的类型标签（kind_label）分开验。
+    for kind_id, label in sorted(
+        (k, v) for k, v in kind_map.items() if k and k != "doc"
+    ):
         blk = get(f"/api/knowledge?kind={kind_id}")
         items = blk.get("items") or []
         check(
@@ -7415,23 +7434,21 @@ def test_http(port: int | None = None) -> None:
             blk.get("ok") is True and all(i.get("kind") == kind_id for i in items),
             str(blk.get("total")),
         )
-        if not items:
-            print(f"  SKIP  服务里没有「{label}」，进一步断言跳过")
-            continue
         check(
             f"「{label}」计数与清单条数一致",
             int((browsed.get("counts") or {}).get(kind_id) or 0) == len(items),
             f"counts={(browsed.get('counts') or {}).get(kind_id)} items={len(items)}",
         )
-        if kind_id == "news":
+        news_items = [i for i in items if i.get("kind_label") == "政策解读"]
+        if news_items:
             check(
-                "政策动态条目带「仅作参考」",
-                all("仅作参考" in str((i.get("source") or {}).get("note") or "") for i in items),
-                str((items[0].get("source") or {}).get("note")),
+                f"「{label}」里的政策解读带「仅作参考」",
+                all("仅作参考" in str((i.get("source") or {}).get("note") or "") for i in news_items),
+                str((news_items[0].get("source") or {}).get("note")),
             )
 
-    rule_hit = get("/api/knowledge?limit=6&q=" + urllib.parse.quote("来信多久办结退回"))
-    rule_items = [i for i in (rule_hit.get("items") or []) if i.get("kind") == "rule"]
+    rule_hit = get("/api/knowledge?limit=20&q=" + urllib.parse.quote("来信多久办结退回"))
+    rule_items = [i for i in (rule_hit.get("items") or []) if i.get("kind_label") == "制度文件"]
     if rule_items:
         note = str((rule_items[0].get("source") or {}).get("note") or "")
         check(
@@ -9400,6 +9417,44 @@ def test_frontend_live() -> None:
     check("上下文统计随历史回放", "context: meta.context || {}" in html, "")
 
 
+def test_domain_router() -> None:
+    """按参谋域分家：词表、人工覆盖、以及「标题说话才算数」这条底线。"""
+    cases = [
+        ("常州市河道生态蓝线管理办法", "eco"),
+        ("市政府关于加快推进招商引资项目签约落地的若干意见", "investment"),
+        ("常州市人民政府关于印发推进全市城中村改造总体方案的通知", "project"),
+        ("溧阳市 12345 热线诉求办理工作规则", "society"),
+        ("关于调整住房公积金缴存基数的通知", "livelihood"),
+        ("常州市优化营商环境条例", "economy"),
+        # 行政类文件：正文里当然会写财政收入、营商环境，不能凭这些判域
+        ("2026年政府工作报告（节选）", "general"),
+        ("常州市人民政府工作规则", "general"),
+        ("常州市 2025 年度法治政府建设情况报告", "general"),
+    ]
+    for title, want in cases:
+        got = dom_router.classify(title)
+        check(f"判域：{title[:16]}… → {want}", got["id"] == want, f'{got["id"]} / {got["why"]}')
+
+    # 标题一个字没提、只在正文里提到某个强词：不判域。反过来「正文提了两句就归
+    # 经济」是最容易出的错 —— 一份法治政府报告里必然会写营商环境。
+    body_only = dom_router.classify("某年度工作情况报告", "本年度财政收入增长，营商环境持续优化。")
+    check("只有正文命中不判域", body_only["id"] == "general", str(body_only))
+
+    # 人工指定优先，且认得中文名与 id 两种写法
+    forced = dom_router.classify("常州市河道生态蓝线管理办法", forced="经济运行")
+    check("人工指定优先于打分", forced["id"] == "economy" and forced.get("forced") is True, str(forced))
+    bad = dom_router.classify("随便一份文件", forced="没有这个域")
+    check("认不出的人工指定要报出来", bad.get("bad_forced") == "没有这个域", str(bad))
+
+    check("域 id 与中文名可互认",
+          dom_router.resolve("生态环境") == "eco" and dom_router.resolve("eco") == "eco", "")
+    check("每域都有中文名与参谋 id",
+          all(d.get("label") and d.get("expert") for d in dom_router.DOMAINS), "")
+    # 归域用的是库名，库名就是域中文名：两处各写一份，改名字时必然漏一处。
+    check("库名与域中文名同字",
+          all(dom_kb.name(d["id"]) == d["label"] for d in dom_router.DOMAINS), "")
+
+
 def main() -> int:
     test_data_layer()
     test_alerts()
@@ -9433,6 +9488,7 @@ def main() -> int:
     test_docx_parse()
     test_pdf()
     test_rag()
+    test_domain_router()
     test_lawbook()
     test_harness()
     test_frontend_theme()

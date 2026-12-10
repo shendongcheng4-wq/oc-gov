@@ -8,7 +8,7 @@ angle: 先看总量和增速跟年度节奏合不合拍，再看结构里有没�
 domain:
   codes: [GY_VA_GROWTH, GDP_TOTAL, BUDGET_REV, SS_ENTERPRISE]
   units: [市统计局, 市财政局, 市市场监督管理局, 市工信局, 市商务局]
-  bases: [政务热线与营商环境]
+  bases: [经济运行]
 ---
 
 # 经济运行参谋

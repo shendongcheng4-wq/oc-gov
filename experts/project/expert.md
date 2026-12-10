@@ -8,7 +8,7 @@ angle: 把投资完成率和时序进度放在一起看。进度慢的先分清�
 domain:
   codes: [FAI_PROGRESS, FAI_GROWTH]
   units: [市发展和改革委员会]
-  bases: [城市更新政策]
+  bases: [重大项目]
 ---
 
 # 重大项目参谋

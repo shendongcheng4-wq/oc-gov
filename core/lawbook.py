@@ -420,6 +420,25 @@ def delete_book(book_id: str) -> bool:
     return True
 
 
+def repoint(book_id: str, kb_id: str, doc_id: str) -> dict[str, Any] | None:
+    """改「读全文」的指向。
+
+    法规原文可能搬库（按参谋域重新分家时），`kb_id / doc_id` 是法条条目与全文
+    之间唯一的连线：不跟着改，界面上那个按钮就会跳到一个已经删掉的库。只动这两栏，
+    条文与书目本身不重建 —— 重建会让 `law_xxx` 这个 id 变掉，引用了它的会话与
+    材料全部失联。
+    """
+    state = _state()
+    for book in state["books"]:
+        if book["id"] != book_id:
+            continue
+        book["kb_id"] = str(kb_id or "")
+        book["doc_id"] = str(doc_id or "")
+        store.write(FILE, state)
+        return {k: v for k, v in book.items() if k not in ("articles", "preamble", "chapters")}
+    return None
+
+
 # ── 检索 ──────────────────────────────────────────────────────────────────
 #
 # 条文短（几十到几百字）、库小（几十部、几千条），不值得上向量库；但也不能只

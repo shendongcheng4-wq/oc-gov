@@ -11,7 +11,7 @@
   《中华人民共和国政府信息公开条例》第三十三条，可以直接拿去做依据。
 
 两份落地：
-1. `rag` 分类库「法律法规」—— 存全文，给阅读视图用（按章分节、可全文检索）；
+1. `rag` 分类库（按参谋域）—— 存全文，给阅读视图用（按章分节、可全文检索）；
 2. `lawbook` 条款库 —— 存按条切好的结构，给「第X条」检索与引用用。
 两者用 kb_id / doc_id 互指，同一份文件在两处看得到。
 
@@ -28,11 +28,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "core"))
 
+import domain_kb  # noqa: E402
 import lawbook  # noqa: E402
 import rag  # noqa: E402
 
 SRC_DIR = ROOT / "data" / "law_src"
-BASE_NAME = "法律法规"
 
 # 每部法规的登记信息。文号、施行日期、效力层级都是原文里写着的，不是推测 ——
 # 这几栏是「这份文件还算不算数」的判据，不能靠猜。
@@ -49,14 +49,6 @@ BOOKS = [
         "source_name": "中国政府网",
     },
 ]
-
-
-def _base() -> dict:
-    """取「法律法规」库，没有就建。挂了 kind=law，清单页单独一个 chip。"""
-    for b in rag.list_bases():
-        if b["name"] == BASE_NAME:
-            return b
-    return rag.create_base(BASE_NAME, "法规原文：按条解析、可引用到第几条", kind="law", label="法律法规")
 
 
 def _doc_of(base_id: str, name: str) -> dict | None:
@@ -82,14 +74,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.force:
         for b in list(lawbook.list_books()):
+            # 删书之前先把「读全文」指向的那份文件删掉，否则库文件会变成孤儿
+            if b.get("kb_id") and b.get("doc_id"):
+                rag.delete_document(b["kb_id"], b["doc_id"])
             lawbook.delete_book(b["id"])
             print(f"[law] 删除《{b['title']}》")
-        for b in rag.list_bases():
-            if b["name"] == BASE_NAME:
-                rag.delete_base(b["id"])
-                print(f"[law] 删除分类库「{BASE_NAME}」")
 
-    base = _base()
     made = 0
     for spec in BOOKS:
         path = SRC_DIR / spec["file"]
@@ -104,6 +94,11 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             print(f"[law] ! 《{spec['title']}》解析失败：{exc}")
             return 1
+
+        # 按参谋域选库：政府信息公开条例没有明确域，落「综合政策」。
+        got_dom, base = domain_kb.route(spec["title"], text,
+                                        forced=str(spec.get("domain") or "").strip())
+        print(f"[law] · 《{spec['title']}》→ {got_dom['label']}")
 
         doc = _doc_of(base["id"], path.name)
         if doc is None:

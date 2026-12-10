@@ -1,26 +1,23 @@
 """把溧阳市政府门户「政府信息公开」栏目下的公开信息，按栏目装进知识库。
 
-    python seed_govinfo.py             # 写入（已有同名库则跳过）
-    python seed_govinfo.py --force     # 先删掉这两个库再重建
+    python seed_govinfo.py             # 写入（已有同名文件则跳过）
+    python seed_govinfo.py --force     # 先删掉这批文件再重建
     python seed_govinfo.py --dry-run   # 只打印，不落盘
 
-两个库、二十一份文件：
+二十一份栏目索引，**按参谋域入库**（一份文件只归一个域）：
 
-    「重点领域公开」12 份 —— 助企纾困、食品药品、稳岗就业、养老服务、义务教育、
-      涉农补贴、公共文化服务、社会救助、医疗卫生、生态环境、安全生产、质量监督
-    「政府信息公开」9 份 —— 政府领导信息、信息公开指南、信息公开目录、信息公开制度、
-      信息公开年报、人事信息、政策文件库、公开招聘、江苏省政府信息公开申请须知
+    重点领域公开 12 份 —— 助企纾困（经济运行）、食品药品 / 稳岗就业 / 养老服务 /
+      义务教育 / 涉农补贴 / 公共文化服务 / 社会救助 / 医疗卫生（民生保障）、
+      生态环境（生态环境）、安全生产（社会治理）、质量监督（经济运行）
+    政府信息公开 9 份 —— 政府领导信息、信息公开指南/目录/制度/年报、人事信息、
+      政策文件库、公开招聘、申请须知。都是程序与机构信息，落「综合政策」。
 
-为什么按这两个库分，而不是一个栏目一个库：
+为什么不再按「重点领域公开 / 政府信息公开」建库：
 
-    知识库的检索单位是分类库，不是文档。十二个领域各建一个库，用户问「养老补贴
-    发了多少」时只会进「养老服务」这一个库；问「民生资金」时谁都进不去 —— 库
-    越多，跨领域的问题越容易漏。而全部塞进一个库，又会让「信息公开指南」这种
-    程序性文件和「食品安全抽检公告」混在一起，召回时互相挤。
-
-    按官网一级栏目切成两个库，正好对上两种问法：
-      · 「今年尊老金发了几个月」「哪些学校改造了心理辅导室」→ 业务信息，进重点领域
-      · 「怎么申请信息公开」「市政府领导有谁」→ 程序与机构信息，进信息公开
+    库是专家域绑定和清单页 chip 的单位。这两个名字不是参谋域 —— 一位参谋
+    绑「政府信息公开」，读到的却是「低保发了多少」，界面上还看不出绑错了。
+    栏目索引本身大多能按主题归域（助企纾困是经济口的、义务教育是民生口的），
+    归不进去的（指南、目录、人事）落综合，这也比按官网栏目分更贴近参谋的读法。
 
 数据从哪来：
 
@@ -46,6 +43,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "core"))
 
+import domain_kb  # noqa: E402
+import domain_router  # noqa: E402
 import rag  # noqa: E402
 
 SITE = "https://www.liyang.gov.cn"
@@ -592,21 +591,19 @@ GUIDES: list[dict] = [
     },
 ]
 
-# (库名, 说明, 栏目, 上级栏目, 归类)
-# 归类是给知识库清单页分 chip 用的：挂了归类的库单独成一类，没挂的落进「上传文档」。
-# 「重点领域公开」单独成一类，是因为这 12 个领域是查业务数据的入口；「政府信息公开」
-# 那 9 份是办事指南和制度，跟别的上传文件混在一起反而好找。
+# (栏目组名, 说明, 栏目, 上级栏目)
+# 组名只用于打印：**不再建同名库**，每份索引按主题落到参谋域库（见文件头）。
+# 重点领域那 12 个领域是查业务数据的入口，政府信息公开那 9 份是办事指南和制度，
+# 两者都可能跨域，所以一份一份判。
 BASES = [
     ("重点领域公开",
      "官网「重点领域公开」12 个栏目的条目索引（2026-11-27 抓取）",
      TOPICS,
-     "政府信息公开 › 重点领域公开",
-     ("keyarea", "重点领域")),
+     "政府信息公开 › 重点领域公开"),
     ("政府信息公开",
      "官网「政府信息公开」9 个入口的指南与制度（2026-11-27 抓取）",
      GUIDES,
-     "政府信息公开",
-     None),
+     "政府信息公开"),
 ]
 
 
@@ -683,46 +680,83 @@ def build(entries: list[dict], prefix: str) -> list[tuple[str, str, bytes]]:
     return out
 
 
-def _existing() -> list[dict]:
-    names = {b[0] for b in BASES}
-    return [b for b in rag.list_bases() if b["name"] in names]
+def _plan() -> list[dict]:
+    """每份索引归哪个域、进哪个库，先算一遍。
+
+    干跑、跳过判断、真写都用这一份计划 —— 三处各判一次，很容易出现「干跑说进
+    民生、真写进了综合」这种对不上的情况。
+    """
+    out = []
+    for group, _desc, entries, prefix in BASES:
+        for fn_name, ctype, data in build(entries, prefix):
+            got = domain_router.classify(domain_router.display_title(fn_name))
+            out.append(
+                {
+                    "group": group,
+                    "domain": got["id"],
+                    "domain_label": got["label"],
+                    "name": fn_name,
+                    "content_type": ctype,
+                    "data": data,
+                }
+            )
+    return out
+
+
+def _existing(plan: list[dict]) -> list[tuple[dict, dict]]:
+    """已经入库的那几份：`[(库, 文档)]`。按文件名跨库找。"""
+    bases = {b["name"]: b for b in rag.list_bases()}
+    out: list[tuple[dict, dict]] = []
+    for row in plan:
+        base = bases.get(domain_kb.name(row["domain"]))
+        if base is None:
+            continue
+        doc = next((d for d in rag.list_documents(base["id"]) if d["name"] == row["name"]), None)
+        if doc is not None:
+            out.append((base, doc))
+    return out
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="写入政务公开栏目索引（2 个库、21 份文件）")
-    ap.add_argument("--force", action="store_true", help="先删除已有同名库再重建")
+    ap = argparse.ArgumentParser(description="写入政务公开栏目索引（21 份，按参谋域分库）")
+    ap.add_argument("--force", action="store_true", help="先删掉同名索引文件再重建")
     ap.add_argument("--dry-run", action="store_true", help="只打印，不写入")
     args = ap.parse_args()
 
-    existing = _existing()
-    total = sum(len(b[2]) for b in BASES)
-    print(f"[gov] 当前分类库 {len(rag.list_bases())} 个，其中同名库 {len(existing)} 个")
-    print(f"[gov] 将要写入 {len(BASES)} 个库、{total} 份文件：")
-    for name, desc, entries, _prefix, _kind in BASES:
-        print(f"       · {name}（{len(entries)} 份）：{desc}")
-        for t in entries:
-            print(f"           - {t['name']}  {len(t['items'])} 条")
+    plan = _plan()
+    existing = _existing(plan)
+    print(f"[gov] 当前分类库 {len(rag.list_bases())} 个，其中已有这批索引 {len(existing)} 份")
+    print(f"[gov] 将要写入 {len(plan)} 份文件：")
+    for group, desc, _entries, _prefix in BASES:
+        print(f"       · {group}：{desc}")
+    tally: dict[str, int] = {}
+    for row in plan:
+        tally[row["domain_label"]] = tally.get(row["domain_label"], 0) + 1
+    print(f"[gov] 归属：{'、'.join(f'{k} {v} 份' for k, v in tally.items())}")
 
     if existing and not args.force:
-        print("[gov] 已有同名库，跳过。要重建请加 --force。")
+        print("[gov] 已有这批索引，跳过。要重建请加 --force。")
         return 0
     if args.dry_run:
+        for row in plan:
+            print(f"       - {row['name']} → {row['domain_label']}")
         print("[gov] --dry-run，未写入。")
         return 0
 
-    for b in existing:
-        rag.delete_base(b["id"])
-        print(f"[gov] 已删除旧库 {b['name']}")
+    # 只删这批文件，不删库：同一个域库里还有采集回来的政策原文。
+    for base, doc in existing:
+        rag.delete_document(base["id"], doc["id"])
+        print(f"[gov] - 删除旧索引 {base['name']} / {doc['name']}")
 
     made = 0
-    for name, desc, entries, prefix, kind in BASES:
-        base = rag.create_base(name, desc, *(kind or ()))
-        for fn_name, ctype, data in build(entries, prefix):
-            doc = rag.upload_document(base["id"], fn_name, data, content_type=ctype)
-            print(f"[gov] + {base['name']} / {doc['name']}  {doc['chars']} 字 · {doc['chunk_count']} 块")
-            made += 1
+    for row in plan:
+        base = domain_kb.base_for(row["domain"])
+        doc = rag.upload_document(base["id"], row["name"], row["data"],
+                                  content_type=row["content_type"])
+        print(f"[gov] + {base['name']} / {doc['name']}  {doc['chars']} 字 · {doc['chunk_count']} 块")
+        made += 1
 
-    print(f"\n[gov] 完成：{len(BASES)} 个库、{made} 份文件")
+    print(f"\n[gov] 完成：{made} 份文件，落进 {len(tally)} 个域库")
     print("[gov] 试试搜「尊老金」「环评」「依申请公开」「安全生产事故」")
     return 0
 

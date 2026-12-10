@@ -1157,12 +1157,16 @@ def _run_tool(
         # 只查前者的话，问「政府信息公开多久答复」会被答成「系统里没有」，
         # 而条例第三十三条就摆在库里。
         laws = law_mod.search(query, limit=3)
-        # 制度规范与政策动态走 rag（按章 / 整篇切的那两个库）。这两类不进
-        # `knowledge.index()`（那是台账与会记），也不进 lawbook（那是条文）。
-        # 不在这里检，用户问「市长信箱多久办结」就查不到，而那份规则就躺在库里。
+        # 制度、政策原文走 rag（分类库）。分类库现在按**参谋域**建，不再按
+        # 「制度规范 / 政策动态」这类材料类型 —— 这里按域 id 取库；老数据里
+        # 还没迁移的类型库（rule/news/...）也一并算上，等迁移完自然就空了。
         docs: list[dict[str, Any]] = []
         try:
-            pids = [b["id"] for b in rag_mod.list_bases() if (b.get("kind") or "") in ("rule", "news")]
+            import domain_router
+
+            wanted = {d["id"] for d in domain_router.DOMAINS}
+            wanted |= {domain_router.GENERAL["id"], "rule", "news", "keyarea", "govinfo", "law"}
+            pids = [b["id"] for b in rag_mod.list_bases() if (b.get("kind") or "") in wanted]
             if pids:
                 docs = rag_mod.search(pids, query, k=3)
         except Exception:  # noqa: BLE001 —— 资料库坏了不该连带整轮问答失败

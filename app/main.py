@@ -818,6 +818,24 @@ def _attachments(body: dict, owner: str | None = None) -> list[dict]:
 _KB_DOC_LABEL = "上传文档"
 
 
+def _kb_doc_kind_label(doc: dict[str, Any]) -> str:
+    """清单卡片上那个小标签。
+
+    分类库改成按参谋域建之后，「域」由左栏的 chip 表达，卡片上再写一遍域是重复；
+    这里写**材料类型**，补上按域建库丢掉的那一维 —— 用户扫清单时要分得清哪份
+    是可以引为依据的制度、哪份只是政策解读。
+    """
+    role = str(doc.get("role") or "")
+    mode = str(doc.get("chunk_mode") or "")
+    if role == "news":
+        return "政策解读"
+    if mode == "article":
+        return "法规"
+    if mode == "chapter":
+        return "制度文件"
+    return _KB_DOC_LABEL
+
+
 def _kb_doc_kinds() -> dict[str, str]:
     """清单页的「文件类」chip：归类 → 中文名，兜底的「上传文档」永远在。
 
@@ -981,13 +999,16 @@ def _kb_pair_index() -> dict[str, dict[str, Any]]:
     for b in law_mod.list_books():
         url = str(b.get("source_url") or "").strip()
         if url:
+            # 法规全文已经按参谋域分散进各域库，库名不能再写死「法律法规」；
+            # 取书自己记的 kb_id 反查库名，查不到（书没挂全文）就叫「法条」。
+            book_base = rag_mod.get_base(str(b.get("kb_id") or "")) or {}
             by_url.setdefault(url, []).append(
                 {
                     "id": b["id"],
                     "kind": "law",
                     "title": b.get("title") or "",
-                    "kb_id": "",
-                    "kb_name": "法律法规",
+                    "kb_id": str(b.get("kb_id") or ""),
+                    "kb_name": str(book_base.get("name") or "法条"),
                 }
             )
     out: dict[str, dict[str, Any]] = {}
@@ -1078,7 +1099,7 @@ def _kb_doc_entry(
     if doc.get("doc_no"):
         lead.append(str(doc["doc_no"]))
     # 政策动态只作背景，不作出处：报道里「预计」「力争」常被读成规定，
-    # 这一行是提醒也是交代 —— 真要引依据，得去「法律法规」里找那一条。
+    # 这一行是提醒也是交代 —— 真要引依据，得去「法条」里找那一条。
     if doc.get("role") == "news":
         lead.append("政策动态·仅作参考")
     where = _kb_loc_label(meta)
@@ -1097,7 +1118,7 @@ def _kb_doc_entry(
     note = " · ".join(lead + [note])
     entry = {
         "kind": doc.get("kb_kind") or "doc",
-        "kind_label": doc.get("kb_label") or _KB_DOC_LABEL,
+        "kind_label": _kb_doc_kind_label(doc),
         "id": doc["id"],
         "title": _kb_strip_ext(doc["name"]),
         "text": body,

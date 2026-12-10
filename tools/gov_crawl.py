@@ -24,9 +24,9 @@
     data/crawl/state.json          已抓过的 URL、上次运行时间（增量去重）
     data/crawl/pairs.json          解读 → 原文的对应关系（含书名）
     data/crawl/raw/<site>/*.json   正文缓存（重跑 --import 不必再联网）
-    data/doc_src/news/             解读类，整篇入「政策动态」（role=news）
-    data/doc_src/rule/             原文类但没有条款结构，按章入「制度规范」
-    data/law_src/                  原文类且条款齐全，按条入「法律法规」
+    data/doc_src/news/             解读类，整篇入库（role=news）
+    data/doc_src/rule/             原文类但没有条款结构，按章入库
+    data/law_src/                  原文类且条款齐全，按条入 law.json
 
 地方站有 WAF，连续请求会 403。这里固定「请求间隔 + 完整浏览器头」，并且
 默认只抓增量 —— 定时任务一天跑一次不会触发，手动连跑要加 --delay 放宽。
@@ -534,7 +534,12 @@ def materialize(items: list[dict[str, Any]]) -> dict[str, int]:
 
 def run_import(tally: dict[str, int]) -> int:
     """把刚落盘的目录交给两个导入器。缺省 `--keep`：同名法规不重导 —— 每次
-    采集都重解析全库 660 多条，没必要，而且会让 doc_id 全体漂移。"""
+    采集都重解析全库 660 多条，没必要，而且会让 doc_id 全体漂移。
+
+    不再指定目标库：一篇文件归哪个参谋域由导入器逐篇判（`core/domain_router`）。
+    采集的「制度规范」目录里经济、生态、民生的文件都有，按目录建库等于把材料
+    类型当成了归属。
+    """
     if not (tally.get("news") or tally.get("law") or tally.get("rule")):
         print("[crawl] 没有新材料，跳过入库")
         return 0
@@ -547,7 +552,6 @@ def run_import(tally: dict[str, int]) -> int:
         rc |= doc_import.main(
             [
                 "--dir", str(ROOT / "data" / "doc_src" / "news"),
-                "--base", "政策动态", "--kind", "news", "--label", "政策动态",
                 "--chunk", "whole", "--role", "news",
             ]
         )
@@ -555,7 +559,6 @@ def run_import(tally: dict[str, int]) -> int:
         rc |= doc_import.main(
             [
                 "--dir", str(ROOT / "data" / "doc_src" / "rule"),
-                "--base", "制度规范", "--kind", "rule", "--label", "制度规范",
                 "--chunk", "chapter", "--role", "norm",
             ]
         )

@@ -8,6 +8,7 @@ angle: 盯签约到落地、落地到开工这两段转化：签约多不等于�
 domain:
   codes: [INVEST_SIGNED]
   units: [市投资促进局]
+  bases: [招商引资]
 ---
 
 # 招商引资参谋

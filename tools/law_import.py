@@ -37,23 +37,21 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "core"))
 
+import domain_kb  # noqa: E402
 import lawbook  # noqa: E402
 import rag  # noqa: E402
 
 SUFFIXES = {".txt", ".md", ".html", ".htm"}
-BASE_NAME = "法律法规"
 
 
-def _law_base() -> dict:
-    """取「法律法规」分类库，没有就建。全文进这里，条级结构进 law.json。
+def _law_base(title: str, text: str, meta: dict, forced: str, *, create: bool = True) -> tuple[dict, dict | None]:
+    """取这本书该进的域库，没有就建。全文进这里，条级结构进 law.json。
 
     两处都写是有意的：`lawbook` 回答「第X条是什么」，`rag` 回答「这本书长什么样」，
-    界面上从法条条目一键跳到按章阅读的原文。
+    界面上从法条条目一键跳到按章阅读的原文。**按书判域**：一个目录里的法规
+    可能分属不同域（河道蓝线归生态、公积金贴息归民生），不能按目录定一个库。
     """
-    for b in rag.list_bases():
-        if b["name"] == BASE_NAME:
-            return b
-    return rag.create_base(BASE_NAME, "法规原文：按条解析、可引用到第几条", kind="law", label="法律法规")
+    return domain_kb.route(title, text, forced=forced, create=create)
 
 
 def html_to_text(raw: str) -> str:
@@ -124,7 +122,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--effective", default="", help="施行日期 2026-01-01")
     ap.add_argument("--source-url", default="", help="原文链接")
     ap.add_argument("--keep", action="store_true", help="同名法规已存在时跳过（默认整本替换）")
-    ap.add_argument("--no-rag", action="store_true", help="只入条级结构，不把全文放进「法律法规」库")
+    ap.add_argument("--domain", default="",
+                    help="强制归到某个域（id 或中文名）；留空则按书名判")
+    ap.add_argument("--no-rag", action="store_true", help="只入条级结构，不把全文放进分类库")
     ap.add_argument("--rebuild-rag", action="store_true",
                     help="重传全文（换切块粒度后必须用；doc_id 会变）")
     ap.add_argument("--dry-run", action="store_true", help="只解析报告，不写库")
@@ -159,10 +159,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[import] ! manifest 解析失败（{exc}），按无元数据处理")
 
     ok, skipped, failed, no_meta = 0, 0, 0, []
-    base = None if args.no_rag else _law_base()
-    docs_by_name: dict[str, dict] = {}
-    if base:
-        docs_by_name = {d["name"]: d for d in rag.list_documents(base["id"])}
+    # 全文按书进各自的域库：同一批法规可能分属不同域。
+    docs_by_base: dict[str, dict[str, dict]] = {}
     for path in files:
         try:
             text = read_text(path)
@@ -194,7 +192,22 @@ def main(argv: list[str] | None = None) -> int:
         if not (meta.get("doc_no") or meta.get("effective_from")):
             no_meta.append(title)
             flag = "（缺文号/施行日期，界面会显示未标时效）"
-        print(f"[import] + 《{title}》{len(parsed['chapters'])} 章 {len(parsed['articles'])} 条{flag}")
+        # 判域放在 dry-run 之前：干跑就要能看出这本书会进哪个库。
+        base = None
+        domain_label = "只入条级"
+        if not args.no_rag:
+            try:
+                got_dom, base = _law_base(
+                    title, text, meta, str(args.domain or meta.get("domain") or "").strip(),
+                    create=not args.dry_run,
+                )
+                domain_label = got_dom["label"] + ("（人工指定）" if got_dom.get("forced") else "")
+            except ValueError as exc:
+                print(f"[import] ! 《{title}》{exc}")
+                failed += 1
+                continue
+        print(f"[import] + 《{title}》→ {domain_label}｜"
+              f"{len(parsed['chapters'])} 章 {len(parsed['articles'])} 条{flag}")
         if args.dry_run:
             ok += 1
             continue
@@ -206,12 +219,15 @@ def main(argv: list[str] | None = None) -> int:
         kb_id, doc_id = "", ""
         if base is not None:
             # 全文先入分类库（已有同名文件就不重复上传，避免同一份文件堆两遍）
-            doc = docs_by_name.get(path.name)
+            bucket = docs_by_base.setdefault(
+                base["id"], {d["name"]: d for d in rag.list_documents(base["id"])}
+            )
+            doc = bucket.get(path.name)
             if doc is not None and args.rebuild_rag:
                 # 换切块粒度必须重建：旧的块是 800 字窗口，检索会回「第 7 块」，
                 # 而法条要回「第X条」。删了重上，doc_id 会变，law.json 跟着更新。
                 rag.delete_document(base["id"], doc["id"])
-                docs_by_name.pop(path.name, None)
+                bucket.pop(path.name, None)
                 doc = None
             if doc is None:
                 try:
@@ -227,8 +243,10 @@ def main(argv: list[str] | None = None) -> int:
                         # 法规全文按条切：和 lawbook 的分条同源，检索能指到第几条
                         chunk_mode=meta.get("chunk_mode") or "article",
                         role="norm",
+                        # 出处网址要存：政策解读靠它配原文，迁移/重建索引后也靠它认人
+                        source_url=meta.get("source_url") or "",
                     )
-                    docs_by_name[path.name] = doc
+                    bucket[path.name] = doc
                 except (ValueError, LookupError) as exc:
                     print(f"[import] ! 《{title}》全文入库失败（条级仍会入库）：{exc}")
             if doc is not None:
