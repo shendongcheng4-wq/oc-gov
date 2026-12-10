@@ -259,5 +259,95 @@
     "effective_from": "2021-04-29",
     "source_url": "https://www.beijing.gov.cn/zhengce/zhengcefagui/qtwj/202307/t20230726_3207767.html",
     "source_name": "北京市人民政府（转载中国人大网）"
+  },
+  "社会保险法-2018.txt": {
+    "title": "中华人民共和国社会保险法",
+    "doc_no": "主席令第三十五号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2011-07-01",
+    "source_url": "https://www.gjxfj.gov.cn/2018-12/29/c_139957770.htm",
+    "source_name": "国家信访局（转载中国人大网）"
+  },
+  "劳动合同法-2012.txt": {
+    "title": "中华人民共和国劳动合同法",
+    "doc_no": "主席令第六十五号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2008-01-01",
+    "source_url": "https://www.beijing.gov.cn/zhengce/zhengcefagui/qtwj/201307/t20130701_780700.html",
+    "source_name": "北京市人民政府（转载中国人大网）"
+  },
+  "就业促进法-2015.txt": {
+    "title": "中华人民共和国就业促进法",
+    "doc_no": "主席令第七十号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2008-01-01",
+    "source_url": "https://www.gov.cn/guoqing/2021-10/29/content_5647636.htm",
+    "source_name": "中国政府网"
+  },
+  "江苏省就业促进条例-2022.txt": {
+    "title": "江苏省就业促进条例",
+    "doc_no": "",
+    "issuer": "江苏省人民代表大会",
+    "level": "地方性法规",
+    "effective_from": "2022-05-01",
+    "source_url": "https://jshrss.jiangsu.gov.cn/art/2022/4/11/art_85112_10411330.html",
+    "source_name": "江苏省人力资源和社会保障厅"
+  },
+  "义务教育法-2018.txt": {
+    "title": "中华人民共和国义务教育法",
+    "doc_no": "主席令第五十二号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2006-09-01",
+    "source_url": "https://www.gov.cn/guoqing/2021-10/29/content_5647617.htm",
+    "source_name": "中国政府网"
+  },
+  "基本医疗卫生与健康促进法-2019.txt": {
+    "title": "中华人民共和国基本医疗卫生与健康促进法",
+    "doc_no": "主席令第三十八号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2020-06-01",
+    "source_url": "https://wjw.guizhou.gov.cn/zwgk/jcxxgk/zcwj/flfg/202608/t20260826_90781282.html",
+    "source_name": "贵州省卫生健康委员会（转载中国人大网）"
+  },
+  "老年人权益保障法-2018.txt": {
+    "title": "中华人民共和国老年人权益保障法",
+    "doc_no": "主席令第七十二号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2013-07-01",
+    "source_url": "https://www.gov.cn/guoqing/2021-10/29/content_5647622.htm",
+    "source_name": "中国政府网"
+  },
+  "江苏省养老服务条例-2022.txt": {
+    "title": "江苏省养老服务条例",
+    "doc_no": "",
+    "issuer": "江苏省人民代表大会常务委员会",
+    "level": "地方性法规",
+    "effective_from": "2022-12-01",
+    "source_url": "http://mzt.jiangsu.gov.cn/art/2022/10/10/art_79948_9399966.html",
+    "source_name": "江苏省民政厅"
+  },
+  "社会救助暂行办法-2014.txt": {
+    "title": "社会救助暂行办法",
+    "doc_no": "国务院令第649号",
+    "issuer": "国务院",
+    "level": "行政法规",
+    "effective_from": "2014-05-01",
+    "source_url": "https://www.gov.cn/zhengce/2014-02/28/content_2625652.htm",
+    "source_name": "中国政府网"
+  },
+  "食品安全法-2021.txt": {
+    "title": "中华人民共和国食品安全法",
+    "doc_no": "主席令第二十一号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2015-10-01",
+    "source_url": "http://www.chongzuo.gov.cn/tjldzx_ywzt/ywzt_czsspaq/czsspaq_zcwj/t16977813.shtml",
+    "source_name": "崇左市人民政府（转载中国人大网）"
   }
 }
