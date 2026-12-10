@@ -133,5 +133,131 @@
     "source_url": "https://www.changzhou.gov.cn/gi_news/914179609587702",
     "issuer": "常州市人民政府",
     "level": "行政规范性文件"
+  },
+  "环境保护法-2014.txt": {
+    "title": "中华人民共和国环境保护法",
+    "doc_no": "主席令第九号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2015-01-01",
+    "source_url": "https://www.gov.cn/zhengce/2014-04/25/content_2666434.htm",
+    "source_name": "中国政府网"
+  },
+  "大气污染防治法-2018.txt": {
+    "title": "中华人民共和国大气污染防治法",
+    "doc_no": "主席令第十六号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2016-01-01",
+    "source_url": "http://hbj.changsha.gov.cn/zwpt/zcfg/flfg/202003/t20200309_6835343.html",
+    "source_name": "长沙市生态环境局（转载中国人大网）"
+  },
+  "水污染防治法-2017.txt": {
+    "title": "中华人民共和国水污染防治法",
+    "doc_no": "主席令第七十号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2018-01-01",
+    "source_url": "http://www.npc.gov.cn/npc/c2/c30834/201905/t20190521_278105.html",
+    "source_name": "中国人大网"
+  },
+  "土壤污染防治法-2018.txt": {
+    "title": "中华人民共和国土壤污染防治法",
+    "doc_no": "主席令第八号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2019-01-01",
+    "source_url": "http://www.npc.gov.cn/npc/c2/c30834/201905/t20190521_281576.html",
+    "source_name": "中国人大网"
+  },
+  "固体废物污染环境防治法-2020.txt": {
+    "title": "中华人民共和国固体废物污染环境防治法",
+    "doc_no": "主席令第四十三号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2020-09-01",
+    "source_url": "http://www.npc.gov.cn/npc/c2/c30834/202004/t20200430_305758.html",
+    "source_name": "中国人大网"
+  },
+  "长江保护法-2020.txt": {
+    "title": "中华人民共和国长江保护法",
+    "doc_no": "主席令第六十五号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2021-03-01",
+    "source_url": "http://www.npc.gov.cn/c2/c30834/202012/t20201226_309444.html",
+    "source_name": "中国人大网"
+  },
+  "江苏省生态环境保护条例-2024.txt": {
+    "title": "江苏省生态环境保护条例",
+    "doc_no": "",
+    "issuer": "江苏省人民代表大会常务委员会",
+    "level": "地方性法规",
+    "effective_from": "2024-06-05",
+    "source_url": "https://www.jsrd.gov.cn/qwfb/sjfg/202608/t20260811_1350823.shtml",
+    "source_name": "江苏人大网（2026-08-15 修正版）"
+  },
+  "信访工作条例-2022.txt": {
+    "title": "信访工作条例",
+    "doc_no": "",
+    "issuer": "中共中央、国务院",
+    "level": "党内法规",
+    "effective_from": "2022-05-01",
+    "source_url": "https://www.gov.cn/zhengce/2022-04/07/content_5683923.htm",
+    "source_name": "中国政府网"
+  },
+  "江苏省信访条例-2021.txt": {
+    "title": "江苏省信访条例",
+    "doc_no": "",
+    "issuer": "江苏省人民代表大会常务委员会",
+    "level": "地方性法规",
+    "effective_from": "2021-10-01",
+    "source_url": "https://www.gjxfj.gov.cn/2021-10/19/c_1310255259.htm",
+    "source_name": "国家信访局（转载江苏人大）"
+  },
+  "安全生产法-2021.txt": {
+    "title": "中华人民共和国安全生产法",
+    "doc_no": "主席令第八十八号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2021-09-01",
+    "source_url": "https://www.beijing.gov.cn/zhengce/zhengcefagui/qtwj/202307/t20230719_3165526.html",
+    "source_name": "北京市人民政府（转载中国人大网）"
+  },
+  "江苏省安全生产条例-2023.txt": {
+    "title": "江苏省安全生产条例",
+    "doc_no": "",
+    "issuer": "江苏省人民代表大会常务委员会",
+    "level": "地方性法规",
+    "effective_from": "2023-07-01",
+    "source_url": "https://www.jsrd.gov.cn/qwfb/sjfg/202304/t20230410_1221265.shtml",
+    "source_name": "江苏人大网"
+  },
+  "突发事件应对法-2024.txt": {
+    "title": "中华人民共和国突发事件应对法",
+    "doc_no": "主席令第二十五号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2024-11-01",
+    "source_url": "https://www.gzrd.gov.cn/gzdt/lfgz/lfjj/202407/t20240702_84939033.html",
+    "source_name": "广州人大（转载中国人大网）"
+  },
+  "治安管理处罚法-2025.txt": {
+    "title": "中华人民共和国治安管理处罚法",
+    "doc_no": "主席令第四十九号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2026-01-01",
+    "source_url": "https://news.cpd.com.cn/yw_30937/625/t_1189950.html",
+    "source_name": "公安部新闻传媒中心"
+  },
+  "消防法-2021.txt": {
+    "title": "中华人民共和国消防法",
+    "doc_no": "主席令第八十一号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2021-04-29",
+    "source_url": "https://www.beijing.gov.cn/zhengce/zhengcefagui/qtwj/202307/t20230726_3207767.html",
+    "source_name": "北京市人民政府（转载中国人大网）"
   }
 }
