@@ -4109,6 +4109,59 @@ def test_agent() -> None:
         numgate.audit("F1 受理 128 件、涉及 96 人，F2 54 人，F3 37 人。", fpay)["ok"],
         str(numgate.audit("F1 受理 128 件、涉及 96 人", fpay)["bad"]),
     )
+
+    # 对话里的法条检索要能吃层级/地域/只看现行：模型带什么参数，就得原样传到
+    # lawbook.search；白名单外的值当没筛，不能把库筛空。
+    law_calls: list[dict[str, object]] = []
+    orig_law_search = agent_mod.law_mod.search
+
+    def _fake_law_search(query, **kw):
+        law_calls.append(dict(kw))
+        return []
+
+    agent_mod.law_mod.search = _fake_law_search
+    try:
+        agent_mod._run_tool(
+            "search_knowledge",
+            {
+                "query": "招标",
+                "law_level": "行政法规",
+                "law_region": "national",
+                "law_only_valid": True,
+            },
+            question="国家层面的招标规定是什么",
+            person_id="mayor",
+            today=date(2026, 11, 28),
+            materials="",
+            team=False,
+        )
+        agent_mod._run_tool(
+            "search_knowledge",
+            {"query": "招标", "law_level": "江苏省法规", "law_region": "江苏"},
+            question="随便问问",
+            person_id="mayor",
+            today=date(2026, 11, 28),
+            materials="",
+            team=False,
+        )
+    finally:
+        agent_mod.law_mod.search = orig_law_search
+    check(
+        "对话法条检索吃层级/地域/仅现行",
+        bool(law_calls)
+        and law_calls[0].get("level") == "行政法规"
+        and law_calls[0].get("region") == "national"
+        and law_calls[0].get("only_valid") is True,
+        str(law_calls[:1]),
+    )
+    check(
+        "对话法条筛选取值走白名单",
+        len(law_calls) > 1
+        and law_calls[1].get("level") == ""
+        and law_calls[1].get("region") == ""
+        and law_calls[1].get("only_valid") is False,
+        str(law_calls[1:2]),
+    )
     mt_pay = agent_mod._audit_payload(
         [{"kind": "meeting", "payload": {"meet_draft": {
             "title": "民情焦点研判会", "held_at": "2026-11-29 09:00",

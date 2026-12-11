@@ -989,6 +989,8 @@ html.ask-fold .ask-rail{display:flex}
 .trace .t{font-size:10.5px;color:var(--muted);margin-bottom:5px;line-height:1.55}
 .trace .t b{color:var(--ink-2);font-weight:600}
 .trace .t code{background:var(--line-2);padding:1px 4px;border-radius:3px;font-size:10px;color:var(--ink-3)}
+/* 工具参数：模型到底带没带层级/地域，展开链路要能看见，不能只给一句「检索到原文」 */
+.trace .t .t-call{font-size:9.5px;color:var(--faint);margin-top:1px;word-break:break-all;line-height:1.45}
 /* 处理过程：一轮里系统做过的事，逐条带耗时，落库、可回放。
    和下面 .trace 的分工要分清：trace 是调用链路（模型/接口级，只有实时那一轮有，
    刷新即失）；这里是用户看得懂的阶段（解析意图、哪位参谋说了话、调了哪个工具），
@@ -6397,7 +6399,8 @@ function aiBubble(r, ref) {
   const evBlock = evCards.length ? `<div class="ev-wrap">${evBody}</div>` : "";
 
   const traceItems = (r.trace || []).map((t) => `
-    <div class="t"><b>${t.step}. ${esc(t.tool)}</b> · <code>${esc(t.status)}</code><br>${esc(t.summary)}</div>`).join("");
+    <div class="t"><b>${t.step}. ${esc(t.tool)}</b> · <code>${esc(t.status)}</code><br>${esc(t.summary)}${
+      t.call ? `<div class="t-call">${esc(t.call)}</div>` : ""}</div>`).join("");
   // 历史消息不回放调用链路（只存了 headline/sources/notes），所以 trace 空时不留折叠条
   const traceBlock = traceItems
     ? `<div class="trace-fold" data-fold>展开调用链路</div><div class="trace">${traceItems}</div>`

@@ -133,6 +133,11 @@ python tools/law_import.py --dir data/law_src
 - **界面筛选**：知识库「法条」类目下有「层级」「地域」「只看现行有效」三个控件，
   走 `/api/knowledge` 的 `level` / `region` / `only_valid` 参数；清单和检索都生效，
   切到别的类目自动收起，切回来保留上次的选择。
+- **对话筛选**：用户点名层级或地域（「只看江苏省地方性法规」「行政法规怎么规定」）
+  时，模型给 `search_knowledge` 带 `law_level` / `law_region` / `law_only_valid`；
+  没点名就不带，避免把更相关的上位法筛掉。参数走白名单，展开「调用链路」能看到
+  模型实际传了什么（如 `search_knowledge({"query":"中标通知书","law_level":"地方性法规",
+  "law_region":"jiangsu"})`）。
 - **引用格式**：`《中华人民共和国政府信息公开条例》第三十三条`（书名号 + 中文条号，
   与原文一致）。工具结果里直接给这个串，模型照抄即可 —— 让它自己拼，容易写成
   「条例33条」。

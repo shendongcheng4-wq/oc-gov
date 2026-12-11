@@ -148,6 +148,11 @@ def _wemeet_tools() -> list[dict[str, Any]]:
 # 按同一个名单拦住硬调（schema 里没有、模型还是调了的情况）。
 _DIRECTIVE_TOOLS = ("draft_directive", "scan_directives")
 
+# 法条筛选的合法值：和知识库界面、lawbook.search 同一套口径。
+# 模型偶尔会自己编「江苏省法规」这种中文值，白名单挡住，当没筛。
+_LAW_LEVELS = ("法律", "行政法规", "地方性法规", "地方政府规章", "行政规范性文件", "党内法规")
+_LAW_REGIONS = ("national", "jiangsu", "changzhou", "liyang")
+
 
 def tools_schema(*, team: bool = False) -> list[dict[str, Any]]:
     """工具面。`team=True` 才带交办的两条（拟办、查指示办理情况）。
@@ -458,7 +463,28 @@ def tools_schema(*, team: bool = False) -> list[dict[str, Any]]:
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "query": {"type": "string", "description": "检索关键词或原问句"}
+                        "query": {"type": "string", "description": "检索关键词或原问句"},
+                        "law_level": {
+                            "type": "string",
+                            "enum": list(_LAW_LEVELS),
+                            "description": (
+                                "只查某一效力层级的法规。用户明确说「法律层面」「只看地方性法规」"
+                                "「行政法规怎么规定」时填；普通问答不要填 —— 硬筛会把上位法筛掉。"
+                            ),
+                        },
+                        "law_region": {
+                            "type": "string",
+                            "enum": list(_LAW_REGIONS),
+                            "description": (
+                                "只查某一地域层级的法规：national 国家、jiangsu 江苏省、"
+                                "changzhou 常州市、liyang 溧阳市。用户点名地域时填；"
+                                "问「依据是什么」但没点名地域时不要填。"
+                            ),
+                        },
+                        "law_only_valid": {
+                            "type": "boolean",
+                            "description": "用户明确说「只看现行有效」「排除已废止」时设 true；默认 false。",
+                        },
                     },
                     "required": ["query"],
                 },
@@ -543,6 +569,9 @@ SYSTEM = """你是溧阳市政府工作台的问数助手，在常务会前给�
    「《条例》第X条」的引用，照抄那个写法，不要自己改条号、也不要引没检索到的条。
    问「制度怎么定的」「文件要求几天办结」同样是 search_knowledge：制度命中带「第几部分」，
    政策动态标着「仅作参考」—— 那个只能当背景写，不能写成「根据《X》规定」。
+   用户点名层级或地域（「国家法律怎么定」「江苏省条例」「溧阳的规定」）或说「只看现行
+   有效」时，search_knowledge 带 `law_level` / `law_region` / `law_only_valid`；没点名
+   就不要带 —— 硬筛会把本来更相关的上位法筛掉。
 2. **不确定就问，别猜。** 拿不准指的是哪个指标、单月还是累计、哪一期，调 clarify 问一句。
    猜错一个指标比问一句的代价大得多 —— 用户拿到的是一个看着正常的错数。
 3. **答案里每个数都要有出处。** 只能用工具返回的数。要算新数（比如用相邻两期累计相减得单月），
@@ -1151,12 +1180,27 @@ def _run_tool(
 
     if name == "search_knowledge":
         query = str(args.get("query") or "").strip()
+        # 法条筛选：模型可以点名层级/地域/只看现行。白名单外一律当没筛，
+        # 不能因为模型编了个「江苏省法规」就把整库筛空。
+        law_level = str(args.get("law_level") or "").strip()
+        law_region = str(args.get("law_region") or "").strip()
+        if law_level not in _LAW_LEVELS:
+            law_level = ""
+        if law_region not in _LAW_REGIONS:
+            law_region = ""
+        law_only_valid = bool(args.get("law_only_valid"))
         person = people_mod.meta(person_id)
         kb = knowledge_mod.answer(query, person)
         # 法规条文是另一套索引（按条切、BM25），和系统记录分开检。两个都空才算没有，
         # 只查前者的话，问「政府信息公开多久答复」会被答成「系统里没有」，
         # 而条例第三十三条就摆在库里。
-        laws = law_mod.search(query, limit=3)
+        laws = law_mod.search(
+            query,
+            limit=3,
+            level=law_level,
+            region=law_region,
+            only_valid=law_only_valid,
+        )
         # 制度、政策原文走 rag（分类库）。分类库现在按**参谋域**建，不再按
         # 「制度规范 / 政策动态」这类材料类型 —— 这里按域 id 取库；老数据里
         # 还没迁移的类型库（rule/news/...）也一并算上，等迁移完自然就空了。
