@@ -1161,6 +1161,36 @@ def preview_chunks(kb_id: str, doc_id: str, limit: int = 3) -> list[str]:
     return [str(r[0]) for r in rows]
 
 
+def preview_chunks_many(
+    kb_id: str, doc_ids: list[str], limit: int = 3
+) -> dict[str, list[str]]:
+    """一次取一个库里多篇文档的开头块，给知识库清单页用。
+
+    清单页要列几百篇，逐篇调 `preview_chunks` 会开几百次 SQLite —— 实测 207 篇
+    要 12 秒，打开知识库像卡住。这里按库开一次连接、一条 IN 查询取回，再按
+    `ordinal` 截前几块；结果与逐篇调用一致，只是把连接开销摊薄。
+    """
+    ids = [str(x) for x in doc_ids if str(x)]
+    if not ids:
+        return {}
+    path = INDEX_DIR / kb_id / "index.sqlite"
+    if not path.exists():
+        return {}
+    marks = ",".join("?" for _ in ids)
+    with sqlite3.connect(path) as conn:
+        rows = conn.execute(
+            f"SELECT doc_id, text FROM chunks WHERE doc_id IN ({marks})"
+            " ORDER BY doc_id, ordinal",
+            ids,
+        ).fetchall()
+    out: dict[str, list[str]] = {}
+    for doc_id, text in rows:
+        bucket = out.setdefault(str(doc_id), [])
+        if len(bucket) < max(1, int(limit)):
+            bucket.append(str(text))
+    return out
+
+
 # ── 阅读视图：全文还原、章节切分、命中定位 ──────────────────────────────
 #
 # 清单页原先只给「前 3 块 + 四格元信息」，读起来像一张表。文件不是表格，

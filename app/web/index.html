@@ -2190,6 +2190,18 @@ html.embedded .drawer{top:0;height:100%}
 }
 .kl-search button:hover{color:var(--ink);background:var(--surface-4)}
 .kl-search button[hidden]{display:none}
+/* 法条筛选：只在「法条」类目下出现。层级/地域是法规的两个硬维度，放搜索框
+   下一行，不挤占 chips；其它类目没有这两个维度，整行收起。 */
+.kl-filters{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:0 2px 2px}
+.kl-filters[hidden]{display:none}
+.kl-filters select{
+  height:26px;border:1px solid var(--line);border-radius:6px;background:var(--surface);
+  color:var(--ink-2);font:inherit;font-size:11px;padding:0 4px;cursor:pointer;max-width:112px
+}
+.kl-filters select:focus{outline:none;border-color:var(--brand)}
+.kl-only{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--muted);cursor:pointer;white-space:nowrap}
+.kl-only input{width:12px;height:12px;margin:0;accent-color:var(--brand)}
+.kl-filters .mini{height:26px;padding:0 8px;font-size:11px}
 /* 采集状态：跑的时候是进度，跑完是「上次什么时候、补了什么」。
    平时整行不占位（hidden），只有跑着/失败/刚采完才出现一行 10.5px 小字 ——
    这是运维信息，不该常驻在清单顶上。 */
@@ -4279,6 +4291,26 @@ html.ask-fold .ask-rail{display:flex}
           <input id="kbQ" type="search" placeholder="请输入关键词" autocomplete="off">
           <button id="kbQClear" type="button" hidden title="清空">✕</button>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-3.6-3.6"/></svg>
+        </div>
+        <div class="kl-filters" id="kbFilters" hidden>
+          <select id="kbLevel" title="按效力层级筛选">
+            <option value="">全部层级</option>
+            <option value="法律">法律</option>
+            <option value="行政法规">行政法规</option>
+            <option value="地方性法规">地方性法规</option>
+            <option value="地方政府规章">地方政府规章</option>
+            <option value="行政规范性文件">行政规范性文件</option>
+            <option value="党内法规">党内法规</option>
+          </select>
+          <select id="kbRegion" title="按地域筛选">
+            <option value="">全部地域</option>
+            <option value="national">国家</option>
+            <option value="jiangsu">江苏省</option>
+            <option value="changzhou">常州市</option>
+            <option value="liyang">溧阳市</option>
+          </select>
+          <label class="kl-only"><input type="checkbox" id="kbOnlyValid">只看现行有效</label>
+          <button type="button" class="mini" id="kbFilterReset" title="清除层级、地域与时效筛选">重置</button>
         </div>
         <div class="kl-list" id="kbList"></div>
       </aside>
@@ -14537,7 +14569,8 @@ const kbTitle = (t) => String(t || "").replace(/\.(md|markdown)$/i, "");
 /* pane：右边显示的是清单选中项的原文（""），还是上传面板（"upload"）。
    上传面板和清单共用右半边，靠这个标记挡住「加载完清单顺手画了第一项」，
    否则点开上传到一半会被一次后台刷新顶掉。 */
-const KB = { items: [], counts: {}, kind: "", q: "", sel: "", pane: "", timer: 0, searching: false };
+const KB = { items: [], counts: {}, kind: "", q: "", sel: "", pane: "", timer: 0, searching: false,
+  level: "", region: "", onlyValid: false };
 const kbKey = (it) => `${it.kind}|${it.id}`;
 
 /* 从参谋依据点开一篇政策原文：先记下来，等 loadKb 拉完目录再画阅读视图。
@@ -14702,6 +14735,13 @@ async function loadKb(opts = {}) {
   const qs = new URLSearchParams();
   if (KB.q) { qs.set("q", KB.q); qs.set("limit", "100"); }
   if (KB.kind) qs.set("kind", KB.kind);
+  // 层级/地域只对法条有意义：切到别的类目时后端会忽略，前端也不带，
+  // 免得切换类目后「怎么少了东西」却找不到原因。
+  if (KB.kind === "lawbook") {
+    if (KB.level) qs.set("level", KB.level);
+    if (KB.region) qs.set("region", KB.region);
+    if (KB.onlyValid) qs.set("only_valid", "1");
+  }
   let d;
   try {
     d = await (await fetch(`/api/knowledge?${qs.toString()}`)).json();
@@ -14732,6 +14772,7 @@ async function loadKb(opts = {}) {
   }
   KB.searching = !!(d.query || "").trim();
   renderKbChips();
+  renderKbFilters();
   renderKbList();
   // 从参谋依据点进来的那一篇：目录已经拉回来了，这边直接落到阅读视图
   if (KB_PENDING_DOC) {
@@ -14757,7 +14798,7 @@ async function loadKb(opts = {}) {
 
 function kbEmptyHtml() {
   if (KB.searching) {
-    return `<div class="kl-empty">没有对得上的条目。<br>换个说法，或去掉类型筛选 —— 检索只返回原文能对上的记录，不拿相近的凑数。</div>`;
+    return `<div class="kl-empty">没有对得上的条目。<br>换个说法，或去掉类型、层级/地域筛选 —— 检索只返回原文能对上的记录，不拿相近的凑数。</div>`;
   }
   // 上传文档这一类空着，多半是还没建库。直接把人带到本页的上传面板，
   // 不再跳去另一个弹窗 —— 那个弹窗已经并进来了。
@@ -14778,6 +14819,19 @@ function renderKbChips() {
   // 选中的那个页签可能被横向滚出视口（类目多、窗口窄），滚回来让人看见自己点了什么
   const on = $("#kbChips").querySelector(".kl-tab.on");
   if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+/* 法条筛选条：只在「法条」类目下出现。值从 KB 回填，切到别的类目时保留，
+   切回来还是上次那组筛选 —— 用户不必每切一次就重选。 */
+function renderKbFilters() {
+  const box = $("#kbFilters");
+  if (!box) return;
+  const on = KB.kind === "lawbook";
+  box.hidden = !on;
+  if (!on) return;
+  $("#kbLevel").value = KB.level;
+  $("#kbRegion").value = KB.region;
+  $("#kbOnlyValid").checked = KB.onlyValid;
 }
 
 /* 一条记录属于哪个来源：文件（rag）是人传的，其余四类都是系统自己产出的
@@ -15941,6 +15995,23 @@ function kbClear() {
   loadKb();
 }
 $("#kbQClear").onclick = kbClear;
+/* 法条筛选：改一项就重查。层级/地域只在法条类目下生效，切到别的类目时
+   整行隐藏、请求也不带，切回来值还在。 */
+$("#kbLevel").addEventListener("change", (e) => {
+  KB.level = e.target.value; KB.sel = ""; KB.pane = ""; loadKb();
+});
+$("#kbRegion").addEventListener("change", (e) => {
+  KB.region = e.target.value; KB.sel = ""; KB.pane = ""; loadKb();
+});
+$("#kbOnlyValid").addEventListener("change", (e) => {
+  KB.onlyValid = !!e.target.checked; KB.sel = ""; KB.pane = ""; loadKb();
+});
+$("#kbFilterReset").onclick = () => {
+  KB.level = ""; KB.region = ""; KB.onlyValid = false;
+  KB.sel = ""; KB.pane = "";
+  renderKbFilters();
+  loadKb();
+};
 $("#kbQ").addEventListener("input", (e) => {
   const v = e.target.value;
   $("#kbQClear").hidden = !v;

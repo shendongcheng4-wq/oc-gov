@@ -855,22 +855,42 @@ def _kb_doc_kinds() -> dict[str, str]:
     return {**named, "doc": _KB_DOC_LABEL}
 
 
-def _kb_law_entries(q: str = "", limit: int = 0) -> list[dict[str, Any]]:
+_KB_LAW_LEVELS = ("法律", "行政法规", "地方性法规", "地方政府规章", "行政规范性文件", "党内法规")
+_KB_LAW_REGIONS = ("national", "jiangsu", "changzhou", "liyang")
+
+
+def _kb_law_entries(
+    q: str = "",
+    limit: int = 0,
+    level: str = "",
+    region: str = "",
+    only_valid: bool = False,
+) -> list[dict[str, Any]]:
     """法条库的条目，装成知识库条目的形状。
 
     清单模式（不带 q）列**书**：一部法规一条，展开是全书目录太长，正文给前三条
     当预览。检索模式列**条**：命中哪一条就出哪一条，标题写成「《条例》第三十三条」
     —— 用户要的是那一条，不是「这本书里有」。
+
+    `level` / `region` / `only_valid` 是界面上的筛选：只作用于法条，别的类目
+    不受影响。清单模式按书筛，检索模式按条筛。
     """
     if not q:
         out = []
-        for b in law_mod.list_books():
-            book = law_mod.get_book(b["id"]) or {}
-            arts = book.get("articles") or []
+        # 直接遍历一次内存里的书（含条文）。`list_books()` + 每本 `get_book()`
+        # 是 O(n²)，91 部要 2 秒；清单页只需要每本前三条预览，一次遍历就够。
+        for b in law_mod._state()["books"]:
+            v = rag_mod.validity(b)
+            if level and (b.get("level") or "") != level:
+                continue
+            if region and law_mod.region_of(b) != region:
+                continue
+            if only_valid and v.get("stale"):
+                continue
+            arts = b.get("articles") or []
             body = "\n".join(f"{a['no_cn']} {a['text']}" for a in arts[:3])
             if len(arts) > 3:
                 body += f"\n……（全书 {len(arts)} 条，检索时按条给出）"
-            v = b["validity"]
             out.append(
                 {
                     "kind": "lawbook",
@@ -886,7 +906,7 @@ def _kb_law_entries(q: str = "", limit: int = 0) -> list[dict[str, Any]]:
                         x for x in (b.get("level"), law_mod.region_label(b), b.get("doc_no")) if x
                     ),
                         "period": v.get("detail") or b.get("effective_from") or "",
-                        "note": f"{b['chapter_count']} 章 {b['article_count']} 条",
+                        "note": f"{len(b.get('chapters') or [])} 章 {len(arts)} 条",
                     },
                     "ref": {
                         "type": "law",
@@ -898,7 +918,13 @@ def _kb_law_entries(q: str = "", limit: int = 0) -> list[dict[str, Any]]:
             )
         return out
 
-    hits = law_mod.search(q, limit=max(1, int(limit or 6)))
+    hits = law_mod.search(
+        q,
+        limit=max(1, int(limit or 6)),
+        level=level,
+        region=region,
+        only_valid=only_valid,
+    )
     pairs = _kb_pair_index()
     out = []
     for h in hits:
@@ -1072,11 +1098,15 @@ def _kb_doc_entry(
     body: str,
     meta: dict[str, Any] | None = None,
     hits: list[dict[str, Any]] | None = None,
+    pairs: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """把一篇上传文档装成知识库条目的形状，好让前端一套渲染吃到两种来源。
 
     `meta` 是命中块的位置（见 rag.chunk_structured）—— 法规给「第X条」、制度给
     「第几部分」。定长切的老文件没有这一项，就什么都不说，不编。
+
+    `pairs` 是「解读↔原文」索引：清单页要装几百篇，逐篇调 `_kb_pair_index()`
+    会每次全量重扫一遍，200 多篇就是十几秒。调用方算一次传进来复用。
     """
     ts = int(doc.get("created_at") or 0)
     stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "—"
@@ -1109,7 +1139,7 @@ def _kb_doc_entry(
     where = _kb_loc_label(meta)
     if where:
         lead.append(where)
-    pair = _kb_pair_index().get(str(doc.get("id") or ""))
+    pair = (pairs if pairs is not None else _kb_pair_index()).get(str(doc.get("id") or ""))
     pair_label = ""
     if pair:
         # 配对写在备注里，理由是「这个库还有一份对应材料」属于出处信息，
@@ -1162,8 +1192,18 @@ def _kb_doc_entries(q: str = "", limit: int = 0, kind: str = "") -> list[dict[st
         return []
 
     if not q:
+        # 按库批量取预览：逐篇开 SQLite 时 200 多篇要约 12 秒，清单页打开像卡死。
+        by_kb: dict[str, list[dict[str, Any]]] = {}
+        for d in all_docs:
+            by_kb.setdefault(str(d["kb_id"]), []).append(d)
+        previews: dict[str, list[str]] = {}
+        for kb_id, docs_in_kb in by_kb.items():
+            previews.update(
+                rag_mod.preview_chunks_many(kb_id, [d["id"] for d in docs_in_kb], 3)
+            )
+        pairs = _kb_pair_index()
         return [
-            _kb_doc_entry(d, "\n\n".join(rag_mod.preview_chunks(d["kb_id"], d["id"], 3)))
+            _kb_doc_entry(d, "\n\n".join(previews.get(d["id"], [])), pairs=pairs)
             for d in all_docs
         ]
 
@@ -1171,12 +1211,15 @@ def _kb_doc_entries(q: str = "", limit: int = 0, kind: str = "") -> list[dict[st
     docs = all_docs
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
+    pairs = _kb_pair_index()
 
     # 文件名的字面命中先放进来，并给一个高于正文余弦的分：用户打全名时想找的
     # 就是这份文件，不该因为它排在正文命中后面而翻第二页。
     for d in docs:
         if rag_mod.name_hit(d["name"], q):
-            e = _kb_doc_entry(d, "\n\n".join(rag_mod.preview_chunks(d["kb_id"], d["id"], 2)))
+            e = _kb_doc_entry(
+                d, "\n\n".join(rag_mod.preview_chunks(d["kb_id"], d["id"], 2)), pairs=pairs
+            )
             e["score"] = 2.5
             out.append(e)
             seen.add(d["id"])
@@ -1197,7 +1240,7 @@ def _kb_doc_entries(q: str = "", limit: int = 0, kind: str = "") -> list[dict[st
         doc = by_id.get(doc_id)
         if doc is None:  # 索引里有、控制面没有：已经删过，跳过
             continue
-        e = _kb_doc_entry(doc, h["text"], h.get("meta"))
+        e = _kb_doc_entry(doc, h["text"], h.get("meta"), pairs=pairs)
         e["score"] = h["score"]
         out.append(e)
     out.sort(key=lambda e: e["score"], reverse=True)
@@ -2004,6 +2047,18 @@ class Handler(BaseHTTPRequestHandler):
                     limit = max(1, min(200, int((qs.get("limit") or ["6"])[0])))
                 except ValueError:
                     limit = 6
+                # 法条的层级/地域筛选。只认白名单里的值，乱传就当没筛 ——
+                # 传错一个值就返回空库，用户会以为库里没有，而不是筛选值写错了。
+                level = str((qs.get("level") or [""])[0]).strip()
+                region = str((qs.get("region") or [""])[0]).strip()
+                only_valid = str((qs.get("only_valid") or [""])[0]).strip().lower() in (
+                    "1", "true", "yes", "on",
+                )
+                if level not in _KB_LAW_LEVELS:
+                    level = ""
+                if region not in _KB_LAW_REGIONS:
+                    region = ""
+                filters = {"level": level, "region": region, "only_valid": only_valid}
                 person = people.meta(self._person())
                 idx = knowledge_mod.index(person)
                 counts: dict[str, int] = {}
@@ -2027,7 +2082,7 @@ class Handler(BaseHTTPRequestHandler):
                 is_law = kind == "lawbook"
                 if not q:
                     if is_law:
-                        items = _kb_law_entries()
+                        items = _kb_law_entries(level=level, region=region, only_valid=only_valid)
                     else:
                         items = [] if is_doc_kind else knowledge_mod.browse(person, kind or None)
                         if is_doc_kind or not kind:
@@ -2035,7 +2090,7 @@ class Handler(BaseHTTPRequestHandler):
                         # 「全部」里也要出现法条，否则它只能靠 chip 才找得到，
                         # 等于默认视图里没有法规这一层。
                         if not kind:
-                            items += _kb_law_entries()
+                            items += _kb_law_entries(level=level, region=region, only_valid=only_valid)
                     return self._json(
                         {
                             "ok": True,
@@ -2045,6 +2100,7 @@ class Handler(BaseHTTPRequestHandler):
                             "index_size": len(idx),
                             "counts": counts,
                             "doc_kinds": kinds_meta,
+                            "filters": filters,
                             "items": knowledge_mod.to_meta(items),
                             # 保留 hits 字段：老调用方（测试、脚本）读的是它。
                             # 清单不是检索结果，这里如实给空。
@@ -2052,7 +2108,7 @@ class Handler(BaseHTTPRequestHandler):
                         }
                     )
                 if is_law:
-                    items = _kb_law_entries(q, limit)
+                    items = _kb_law_entries(q, limit, level, region, only_valid)
                 else:
                     pool = [e for e in idx if e["kind"] == kind] if kind else idx
                     items = [] if is_doc_kind else knowledge_mod.search_in(pool, q, limit)
@@ -2067,7 +2123,7 @@ class Handler(BaseHTTPRequestHandler):
                         # 混排后法规原文往往正是用户要的依据，排前面不冤。
                         # 限 3 条：法规命中常常是连续的几条（同章同主题），一次把
                         # 六格占满，台账和口径就挤没了 —— 那是「依据齐了、事没答」。
-                        laws = _kb_law_entries(q, min(limit, 3))
+                        laws = _kb_law_entries(q, min(limit, 3), level, region, only_valid)
                         # 同一部法规会同时以「法条」和「全文」两种形态命中：法条说
                         # 「第五十九条写了什么」，全文句说「这份文件里有」。问的人
                         # 要的是前者，后者在六格里占位纯属重复。命中法条的那几部，
@@ -2087,6 +2143,7 @@ class Handler(BaseHTTPRequestHandler):
                         "index_size": len(idx),
                         "counts": counts,
                         "doc_kinds": kinds_meta,
+                        "filters": filters,
                         "items": knowledge_mod.to_meta(items),
                         "hits": knowledge_mod.to_meta(items),
                     }

@@ -7477,6 +7477,43 @@ def test_http(port: int | None = None) -> None:
                 and "条" in str(hit_items[0].get("title") or ""),
                 str(hit_items[0].get("title")),
             )
+        # 层级 / 地域筛选：只作用于法条，别的类目不带这两个维度
+        lv = get("/api/knowledge?kind=lawbook&level=" + urllib.parse.quote("法律"))
+        lv_items = lv.get("items") or []
+        check(
+            "法条可按层级筛选",
+            (lv.get("filters") or {}).get("level") == "法律"
+            and all(
+                str((i.get("source") or {}).get("report") or "").startswith("法律")
+                for i in lv_items
+            ),
+            str([(i.get("source") or {}).get("report") for i in lv_items][:2]),
+        )
+        rg = get("/api/knowledge?kind=lawbook&region=jiangsu")
+        rg_items = rg.get("items") or []
+        check(
+            "法条可按地域筛选",
+            (rg.get("filters") or {}).get("region") == "jiangsu"
+            and all(
+                "江苏省" in str((i.get("source") or {}).get("report") or "")
+                for i in rg_items
+            ),
+            str([(i.get("source") or {}).get("report") for i in rg_items][:2]),
+        )
+        flt = get(
+            "/api/knowledge?kind=lawbook&q=" + urllib.parse.quote("招标")
+            + "&level=" + urllib.parse.quote("行政法规")
+        )
+        flt_items = flt.get("items") or []
+        check(
+            "检索结果也吃层级筛选",
+            (flt.get("filters") or {}).get("level") == "行政法规"
+            and all(
+                "行政法规" in str((i.get("source") or {}).get("report") or "")
+                for i in flt_items
+            ),
+            str([(i.get("source") or {}).get("report") for i in flt_items][:2]),
+        )
         counts_all = browsed.get("counts") or {}
         doc_kind_ids = set(kind_map)
         files_in_list = [i for i in (browsed.get("items") or []) if i.get("kind") in doc_kind_ids]
