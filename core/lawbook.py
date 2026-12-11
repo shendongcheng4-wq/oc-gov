@@ -518,10 +518,79 @@ def cite(hit: dict[str, Any]) -> str:
     return f"《{hit.get('book_title') or ''}》{hit.get('no_cn') or ''}"
 
 
-def search(query: str, *, limit: int = 6, book_id: str = "") -> list[dict[str, Any]]:
+# ── 效力层级与地域 ────────────────────────────────────────────────────────
+#
+# 同一件事，国家法律、江苏省条例、常州市办法可能都有规定。库到几千条以后，
+# 「都命中」时谁排前面不能靠 BM25 的毫厘之差：给每条命中标出层级与地域，
+# 并提供过滤参数，让调用方按问题选（问「溧阳怎么办」看本地，问「依据」看上位法）。
+# 默认不过滤，只做很小的适用性加成 —— 加成最多 4%，只影响接近平局的名次。
+_LEVEL_RANK = {
+    "法律": 5,
+    "行政法规": 4,
+    "地方性法规": 3,
+    "地方政府规章": 2,
+    "行政规范性文件": 1,
+    "党内法规": 3,
+}
+_REGION_RANK = {"national": 0, "jiangsu": 1, "changzhou": 2, "liyang": 3}
+_REGION_LABEL = {
+    "national": "国家",
+    "jiangsu": "江苏省",
+    "changzhou": "常州市",
+    "liyang": "溧阳市",
+}
+_REGION_KEYS = (("liyang", ("溧阳",)), ("changzhou", ("常州",)), ("jiangsu", ("江苏",)))
+
+
+def level_rank(level: str) -> int:
+    """效力层级的排序分：法律 5 > 行政法规 4 > 地方性法规 3 > 规章 2 > 规范性文件 1。"""
+    return _LEVEL_RANK.get(str(level or "").strip(), 0)
+
+
+def region_of(book: dict[str, Any] | None) -> str:
+    """这部法规的地域：national / jiangsu / changzhou / liyang。
+
+    先看标题再看制定机关：溧阳、常州、江苏是按「越具体越优先」排的，所以
+    溧阳要在常州之前判 —— 「常州市溧阳市」这种写法不该被认成常州。
+    认不出的一律按 national：没有地域信息的书，多半是国家法律法规。
+    """
+    book = book or {}
+    title = str(book.get("title") or "")
+    issuer = str(book.get("issuer") or "")
+    for key, needles in _REGION_KEYS:
+        if any(n in title or n in issuer for n in needles):
+            return key
+    return "national"
+
+
+def region_label(book: dict[str, Any] | None) -> str:
+    return _REGION_LABEL.get(region_of(book), "")
+
+
+def _rank_boost(level: str, region: str) -> float:
+    """适用性加成：地方越具体、层级越高，微调越大，封顶约 4%。
+
+    只是「接近平局时」的先验，不改 BM25 的主次 —— 一条明显更相关的条文
+    不该因为它是国家法律就被地方文件压下去。
+    """
+    return 1.0 + 0.01 * _REGION_RANK.get(region, 0) + 0.005 * (level_rank(level) - 3)
+
+
+def search(
+    query: str,
+    *,
+    limit: int = 6,
+    book_id: str = "",
+    level: str = "",
+    region: str = "",
+    only_valid: bool = False,
+) -> list[dict[str, Any]]:
     """按条检索，返回条文级命中（每条带 cite）。
 
     `book_id` 非空时只在这一部里找（用户已经指明「条例第几条」时用）。
+
+    `level` / `region` 非空时按效力层级、地域收窄；`only_valid=True` 排除已废止。
+    默认都不过滤：地方问题往往要同时看上位法和本地规定，硬筛会漏依据。
 
     打分用 **BM25**（idf + 词频饱和 + 长度归一），不是简单的「对上了几个词」：
 
@@ -533,6 +602,10 @@ def search(query: str, *, limit: int = 6, book_id: str = "") -> list[dict[str, A
 
     BM25 是信息检索里的老公式，参数 k1 / b 用惯例值，不针对这批数据调参 ——
     调参调出来的排序换个库就失效，反而说不清为什么。
+
+    时效与层级：已废止的**不剔除、只乘 0.55**（用户可能就是问那份旧文件），
+    现行有效件自然排前；层级与地域只做很小的适用性加成，并写进命中的字段，
+    调用方要硬过滤就传 `level` / `region` / `only_valid`。
     """
     q = str(query or "").strip()
     if not q:
@@ -580,6 +653,12 @@ def search(query: str, *, limit: int = 6, book_id: str = "") -> list[dict[str, A
     books = [b for b in _state()["books"] if not book_id or b["id"] == book_id]
     if named is not None:
         books = [named]
+    if level:
+        books = [b for b in books if str(b.get("level") or "") == str(level)]
+    if region:
+        books = [b for b in books if region_of(b) == str(region)]
+    if only_valid:
+        books = [b for b in books if not rag.validity(b).get("stale")]
     pool: list[tuple[dict[str, Any], dict[str, Any], dict[str, int]]] = []
     for book in books:
         for art in book.get("articles") or []:
@@ -636,6 +715,13 @@ def search(query: str, *, limit: int = 6, book_id: str = "") -> list[dict[str, A
             score *= 1.25
         if asked_no and int(art.get("no") or 0) == asked_no:
             score = max(score, 1.0)
+        v = rag.validity(book)
+        # 已废止不剔除、只降权：用户问的可能就是那份旧文件。剔除看着干净，
+        # 但系统会假装它不存在；降权让现行件排前，同时把「已废止」如实带出去。
+        if v.get("stale"):
+            score *= 0.55
+        reg = region_of(book)
+        score *= _rank_boost(book.get("level") or "", reg)
         if score <= 0:
             continue
         # 单个二字组命中只在问句本身很短时才认：四五个字的问句对上「答复」是
@@ -649,6 +735,10 @@ def search(query: str, *, limit: int = 6, book_id: str = "") -> list[dict[str, A
                 "book_short": display_short(book),
                 "doc_no": book.get("doc_no") or "",
                 "level": book.get("level") or "",
+                "level_rank": level_rank(book.get("level") or ""),
+                "region": reg,
+                "region_label": _REGION_LABEL.get(reg, ""),
+                "region_rank": _REGION_RANK.get(reg, 0),
                 "no": art.get("no"),
                 "no_cn": art.get("no_cn") or "",
                 "chapter_no": art.get("chapter_no") or 0,
@@ -658,10 +748,13 @@ def search(query: str, *, limit: int = 6, book_id: str = "") -> list[dict[str, A
                 "paragraphs": art.get("paragraphs") or [],
                 "score": round(score, 3),
                 "cite": f"《{book['title']}》{art.get('no_cn') or ''}",
-                "validity": rag.validity(book),
+                "validity": v,
             }
         )
-    hits.sort(key=lambda h: (-float(h["score"]), int(h["no"] or 0)))
+    # 同分时先地方、后层级：这是「适用性」的先验，不是相关性判断。
+    hits.sort(key=lambda h: (
+        -float(h["score"]), -int(h["region_rank"]), -int(h["level_rank"]), int(h["no"] or 0)
+    ))
     return hits[: max(1, int(limit))]
 
 

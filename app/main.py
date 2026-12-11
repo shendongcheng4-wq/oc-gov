@@ -882,7 +882,9 @@ def _kb_law_entries(q: str = "", limit: int = 0) -> list[dict[str, Any]]:
                     "validity": v,
                     "source": {
                         "department": b.get("issuer") or "",
-                        "report": " · ".join(x for x in (b.get("level"), b.get("doc_no")) if x),
+                        "report": " · ".join(
+                        x for x in (b.get("level"), law_mod.region_label(b), b.get("doc_no")) if x
+                    ),
                         "period": v.get("detail") or b.get("effective_from") or "",
                         "note": f"{b['chapter_count']} 章 {b['article_count']} 条",
                     },
@@ -912,7 +914,9 @@ def _kb_law_entries(q: str = "", limit: int = 0) -> list[dict[str, Any]]:
             "score": h["score"],
             "source": {
                 "department": h.get("chapter_title") or "",
-                "report": " · ".join(x for x in (h.get("level"), h.get("doc_no")) if x),
+                "report": " · ".join(
+                    x for x in (h.get("level"), h.get("region_label"), h.get("doc_no")) if x
+                ),
                 "period": h["validity"].get("detail") or "",
                 "note": f"{h['cite']}｜{h['chapter_title']}",
             },

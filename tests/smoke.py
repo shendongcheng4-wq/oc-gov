@@ -6050,6 +6050,50 @@ def test_lawbook() -> None:
     # 改写一句原文再查：字面相似度不够时必须承认没有，而不是把相近的条凑上来
     check("不拿相近条文凑数", lawbook.search("火星基地的建设标准") == [], "")
 
+    # 层级 / 地域 / 时效：库到几千条以后，「都命中」时谁排前面不能只看 BM25 的毫厘
+    check(
+        "层级有先后",
+        lawbook.level_rank("法律") > lawbook.level_rank("行政法规")
+        > lawbook.level_rank("地方性法规") > lawbook.level_rank("行政规范性文件"),
+        "",
+    )
+    check(
+        "地域认得出",
+        lawbook.region_of({"title": "中华人民共和国价格法", "issuer": "全国人大常委会"}) == "national"
+        and lawbook.region_of({"title": "江苏省优化营商环境条例", "issuer": "江苏省人大常委会"}) == "jiangsu"
+        and lawbook.region_of({"title": "常州市河道生态蓝线管理办法", "issuer": "常州市人民政府"}) == "changzhou"
+        and lawbook.region_of({"title": "溧阳市建筑垃圾管理办法", "issuer": "溧阳市人民政府"}) == "liyang",
+        "",
+    )
+    check("命中带层级与地域", bool(hits) and hits[0].get("level") and hits[0].get("region"),
+          str(hits[0] if hits else "")[:80])
+    by_level = lawbook.search("申请公开多久能答复", level="地方性法规", limit=5)
+    check("可按层级过滤",
+          bool(by_level) and all(h["level"] == "地方性法规" for h in by_level), str(len(by_level)))
+    by_region = lawbook.search("申请公开多久能答复", region="national", limit=5)
+    check("可按地域过滤",
+          bool(by_region) and all(h["region"] == "national" for h in by_region), str(len(by_region)))
+
+    # 废止件不剔除、只降权：问旧文件时还得找得到，但现行件排前面
+    old = lawbook.add_book(
+        title="测试旧条例", text=text, level="地方性法规", effective_to="2020-01-01"
+    )
+    try:
+        both = lawbook.search("申请公开多久能答复", limit=6)
+        cur_hit = next((h for h in both if h["book_title"] == "测试条例"), None)
+        old_hit = next((h for h in both if h["book_title"] == "测试旧条例"), None)
+        check(
+            "废止件降权但仍在结果里",
+            bool(cur_hit) and bool(old_hit) and cur_hit["score"] > old_hit["score"]
+            and old_hit["validity"]["label"] == "已废止",
+            f'{(cur_hit or {}).get("score")} / {(old_hit or {}).get("score")}',
+        )
+        valid_only = lawbook.search("申请公开多久能答复", only_valid=True, limit=6)
+        check("only_valid 能排除废止件",
+              all(h["book_title"] != "测试旧条例" for h in valid_only), "")
+    finally:
+        lawbook.delete_book(old["id"])
+
     stats = lawbook.stats()
     check("统计口径一致", stats["books"] >= 1 and stats["articles"] >= 4, str(stats))
     check("删除法规", lawbook.delete_book(book["id"]) is True, "")
