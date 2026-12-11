@@ -349,5 +349,104 @@
     "effective_from": "2015-10-01",
     "source_url": "http://www.chongzuo.gov.cn/tjldzx_ywzt/ywzt_czsspaq/czsspaq_zcwj/t16977813.shtml",
     "source_name": "崇左市人民政府（转载中国人大网）"
+  },
+  "价格法-1997.txt": {
+    "title": "中华人民共和国价格法",
+    "doc_no": "主席令第九十二号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "1998-05-01",
+    "source_url": "http://gongbao.court.gov.cn/Details/3b60d33daf9b0c9863d5ad9a315a63.html",
+    "source_name": "最高人民法院公报"
+  },
+  "反不正当竞争法-2025.txt": {
+    "title": "中华人民共和国反不正当竞争法",
+    "doc_no": "主席令第五十号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2025-10-15",
+    "source_url": "https://ipc.court.gov.cn/zh-cn/news/view-6249.html",
+    "source_name": "最高人民法院知识产权法庭"
+  },
+  "中小企业促进法-2017.txt": {
+    "title": "中华人民共和国中小企业促进法",
+    "doc_no": "主席令第七十四号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2018-01-01",
+    "source_url": "https://policy.mofcom.gov.cn/claw/clawContent.shtml?id=62915",
+    "source_name": "商务部政策库（转载中国人大网）"
+  },
+  "外商投资法-2019.txt": {
+    "title": "中华人民共和国外商投资法",
+    "doc_no": "主席令第二十六号",
+    "issuer": "全国人民代表大会",
+    "level": "法律",
+    "effective_from": "2020-01-01",
+    "source_url": "http://www.npc.gov.cn/zgrdw/npc/xinwen/2019-03/15/content_2083532.htm",
+    "source_name": "中国人大网"
+  },
+  "外商投资法实施条例-2019.txt": {
+    "title": "中华人民共和国外商投资法实施条例",
+    "doc_no": "国务院令第723号",
+    "issuer": "国务院",
+    "level": "行政法规",
+    "effective_from": "2020-01-01",
+    "source_url": "https://www.gov.cn/zhengce/zhengceku/2019-12/31/content_5465449.htm",
+    "source_name": "中国政府网"
+  },
+  "土地管理法-2019.txt": {
+    "title": "中华人民共和国土地管理法",
+    "doc_no": "主席令第三十二号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2020-01-01",
+    "source_url": "http://www.npc.gov.cn/c2/c30834/201909/t20190905_300663.html",
+    "source_name": "中国人大网"
+  },
+  "招标投标法-2017.txt": {
+    "title": "中华人民共和国招标投标法",
+    "doc_no": "主席令第八十六号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2000-01-01",
+    "source_url": "https://ggzyjyjgj.cq.gov.cn/zcfg/005002/005002002/20200731/58c81fd1-caea-4239-bb83-81a920a7671a.html",
+    "source_name": "重庆市公共资源交易监督管理局（转载）"
+  },
+  "招标投标法实施条例-2011.txt": {
+    "title": "中华人民共和国招标投标法实施条例",
+    "doc_no": "国务院令第613号",
+    "issuer": "国务院",
+    "level": "行政法规",
+    "effective_from": "2012-02-01",
+    "source_url": "https://www.gov.cn/zhengce/zhengceku/2011-12/29/content_4066.htm",
+    "source_name": "中国政府网"
+  },
+  "江苏省招标投标条例-2023.txt": {
+    "title": "江苏省招标投标条例",
+    "doc_no": "",
+    "issuer": "江苏省人民代表大会常务委员会",
+    "level": "地方性法规",
+    "effective_from": "2023-03-01",
+    "source_url": "https://fzggw.jiangsu.gov.cn/art/2023/2/15/art_59310_10752139.html",
+    "source_name": "江苏省发展和改革委员会"
+  },
+  "政府投资条例-2019.txt": {
+    "title": "政府投资条例",
+    "doc_no": "国务院令第712号",
+    "issuer": "国务院",
+    "level": "行政法规",
+    "effective_from": "2019-07-01",
+    "source_url": "https://www.gov.cn/zhengce/content/2019-05/05/content_5388798.htm",
+    "source_name": "中国政府网"
+  },
+  "城乡规划法-2019.txt": {
+    "title": "中华人民共和国城乡规划法",
+    "doc_no": "主席令第七十四号",
+    "issuer": "全国人民代表大会常务委员会",
+    "level": "法律",
+    "effective_from": "2008-01-01",
+    "source_url": "http://fgw.shandong.gov.cn/art/2019/10/23/art_91627_7493211.html",
+    "source_name": "山东省发展和改革委员会（转载中国人大网）"
   }
 }
