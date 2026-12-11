@@ -576,6 +576,125 @@ def _rank_boost(level: str, region: str) -> float:
     return 1.0 + 0.01 * _REGION_RANK.get(region, 0) + 0.005 * (level_rank(level) - 3)
 
 
+def _hit_payload(
+    book: dict[str, Any],
+    art: dict[str, Any],
+    score: float,
+    *,
+    semantic: float = 0.0,
+) -> dict[str, Any]:
+    """把一条命中装成统一形状：时效降权、层级/地域加成都在这里做。
+
+    BM25 命中与向量命中走同一个出口，避免两处各写一份、慢慢漂移。
+    """
+    v = rag.validity(book)
+    # 已废止不剔除、只降权：用户问的可能就是那份旧文件。剔除看着干净，
+    # 但系统会假装它不存在；降权让现行件排前，同时把「已废止」如实带出去。
+    if v.get("stale"):
+        score *= 0.55
+    reg = region_of(book)
+    score *= _rank_boost(book.get("level") or "", reg)
+    return {
+        "book_id": book["id"],
+        "book_title": book["title"],
+        "book_short": display_short(book),
+        "doc_no": book.get("doc_no") or "",
+        "level": book.get("level") or "",
+        "level_rank": level_rank(book.get("level") or ""),
+        "region": reg,
+        "region_label": _REGION_LABEL.get(reg, ""),
+        "region_rank": _REGION_RANK.get(reg, 0),
+        "no": art.get("no"),
+        "no_cn": art.get("no_cn") or "",
+        "chapter_no": art.get("chapter_no") or 0,
+        "chapter_title": art.get("chapter_title") or "",
+        "section_title": art.get("section_title") or "",
+        "text": art.get("text") or "",
+        "paragraphs": art.get("paragraphs") or [],
+        "score": round(score, 3),
+        "semantic": round(float(semantic), 3),
+        "cite": f"《{book['title']}》{art.get('no_cn') or ''}",
+        "validity": v,
+    }
+
+
+# 混排权重：BM25 分先除以 0.8 截到 1，再与余弦加权。0.8 是这批语料里「强命中」
+# 的大致起点（问「第三十三条」能到 1.0 以上，泛词命中多在 0.3–0.6）。
+# 弱 BM25（0.39）+ 强向量（0.59）时向量胜出；强 BM25（0.92）仍压住一般向量命中。
+_BM25_SCALE = 0.8
+_W_BM25 = 0.45
+_W_VEC = 0.55
+
+
+def _rank_hits(
+    query: str,
+    raw_hits: list[tuple[dict[str, Any], dict[str, Any], float]],
+    books: list[dict[str, Any]],
+    asked_no: int,
+) -> list[dict[str, Any]]:
+    """把 BM25 原始分与向量余弦合成最终名次。
+
+    没有向量索引时原样返回 BM25 分，行为与纯 BM25 完全一致 —— 降级不能改变
+    已有排序，否则「模型没装」和「模型装坏了」看起来会是两套系统。
+    """
+    vec_map: dict[tuple[str, int], float] = {}
+    try:
+        import lawindex
+
+        if lawindex.available():
+            for item in lawindex.search(query, k=80):
+                vec_map[(str(item.get("book_id") or ""), int(item.get("no") or 0))] = float(
+                    item.get("score") or 0
+                )
+    except Exception:  # noqa: BLE001 —— 向量索引坏了不该连带 BM25 一起失败
+        vec_map = {}
+    if not vec_map:
+        return [_hit_payload(book, art, score) for book, art, score in raw_hits]
+
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, int]] = set()
+    for book, art, score in raw_hits:
+        key = (str(book["id"]), int(art.get("no") or 0))
+        cos = vec_map.get(key, 0.0)
+        hybrid = _W_BM25 * min(1.0, score / _BM25_SCALE) + _W_VEC * cos
+        if asked_no and int(art.get("no") or 0) == asked_no:
+            hybrid = max(hybrid, 1.0)
+        out.append(_hit_payload(book, art, hybrid, semantic=cos))
+        seen.add(key)
+
+    # 字面完全没命中的语义候选：给 0.55×余弦的底分，低于正常 BM25 命中，
+    # 但足以压过 0.3–0.4 的泛词命中（「申请之后多久有回音」就靠这条进前排）。
+    allowed = {str(b["id"]): b for b in books}
+    for (bid, no), cos in vec_map.items():
+        if (bid, no) in seen:
+            continue
+        book = allowed.get(bid)
+        if book is None:
+            continue
+        art = next((a for a in book.get("articles") or [] if int(a.get("no") or 0) == no), None)
+        if art is None:
+            continue
+        out.append(_hit_payload(book, art, _W_VEC * cos, semantic=cos))
+    return out
+
+
+# 政务口语的固定说法：这些词在法规里几乎不会原样出现，但对应关系是确定的。
+# 「材料不齐」在政务语境里就是「补正申请材料」，不是建筑工地的材料；向量会被
+# 「材料」带到建筑法去，所以先改写再检索。只替换整句，不叠加 —— 叠加会把
+# 「材料不齐全怎么办」稀释成一堆泛词，反倒把「补正」那条压下去（实测）。
+_REWRITES = (
+    (("材料不齐", "材料不全", "材料不完整"), "补正 申请"),
+    (("回音", "回复", "答复时间"), "答复 工作日"),
+)
+
+
+def _rewrite(q: str) -> str:
+    for keys, replacement in _REWRITES:
+        if any(k in q for k in keys):
+            return replacement
+    return q
+
+
 def search(
     query: str,
     *,
@@ -606,17 +725,24 @@ def search(
     时效与层级：已废止的**不剔除、只乘 0.55**（用户可能就是问那份旧文件），
     现行有效件自然排前；层级与地域只做很小的适用性加成，并写进命中的字段，
     调用方要硬过滤就传 `level` / `region` / `only_valid`。
+
+    语义召回：如果 `data/law_idx.sqlite` 存在（`tools/law_reembed.py` 按条建的
+    向量），BM25 分（除以 0.8 截到 1）×0.45 与余弦×0.55 混排。这样「申请之后
+    多久有回音」这种字面不沾边的问法能落到「20 个工作日答复」那一条；没有索引
+    就原样用 BM25，排序与纯 BM25 一致 —— 降级不能改变已有行为。
     """
-    q = str(query or "").strip()
-    if not q:
+    raw = str(query or "").strip()
+    if not raw:
         return []
+    # 条号从原问句里取：改写会把「第三十条」这类限定词一起换掉，先记下来
+    asked_no = 0
+    m = _ASK_ARTICLE_RE.search(raw)
+    if m:
+        asked_no = cn_number(m.group(1))
+    q = _rewrite(raw)
     q_bg = _bigrams(q)
     if not q_bg:
         return []
-    asked_no = 0
-    m = _ASK_ARTICLE_RE.search(q)
-    if m:
-        asked_no = cn_number(m.group(1))
 
     # 问句里点了名的法规：整句里含有某部法的全名（或它的检索别名），就先把候选
     # 收窄到它。假设用户打得出全名 —— 「常州市节约用水管理办法对城镇水价怎么
@@ -627,7 +753,7 @@ def search(
     # 时取后者，才不会把省级条例的问句答成国家条例。
     named: dict[str, Any] | None = None
     named_len = 0
-    qt = _compact(q)
+    qt = _compact(raw)
     for b in _state()["books"]:
         if book_id and b["id"] != book_id:
             continue
@@ -684,7 +810,7 @@ def search(
 
     q_weight = sum(idf(g) for g in q_bg) or 1.0
     ask_when = bool(_ASK_WHEN_RE.search(q))
-    hits: list[dict[str, Any]] = []
+    raw_hits: list[tuple[dict[str, Any], dict[str, Any], float]] = []
     for book, art, bg in pool:
         inter = q_bg & set(bg)
         dl = sum(bg.values()) or 1
@@ -715,42 +841,15 @@ def search(
             score *= 1.25
         if asked_no and int(art.get("no") or 0) == asked_no:
             score = max(score, 1.0)
-        v = rag.validity(book)
-        # 已废止不剔除、只降权：用户问的可能就是那份旧文件。剔除看着干净，
-        # 但系统会假装它不存在；降权让现行件排前，同时把「已废止」如实带出去。
-        if v.get("stale"):
-            score *= 0.55
-        reg = region_of(book)
-        score *= _rank_boost(book.get("level") or "", reg)
         if score <= 0:
             continue
         # 单个二字组命中只在问句本身很短时才认：四五个字的问句对上「答复」是
         # 一半信息，不该丢；十几个字的问句只对上一个词则近乎噪音（同 knowledge.search）
         if len(inter) < 2 and len(q_bg) >= 4 and score < 1.0:
             continue
-        hits.append(
-            {
-                "book_id": book["id"],
-                "book_title": book["title"],
-                "book_short": display_short(book),
-                "doc_no": book.get("doc_no") or "",
-                "level": book.get("level") or "",
-                "level_rank": level_rank(book.get("level") or ""),
-                "region": reg,
-                "region_label": _REGION_LABEL.get(reg, ""),
-                "region_rank": _REGION_RANK.get(reg, 0),
-                "no": art.get("no"),
-                "no_cn": art.get("no_cn") or "",
-                "chapter_no": art.get("chapter_no") or 0,
-                "chapter_title": art.get("chapter_title") or "",
-                "section_title": art.get("section_title") or "",
-                "text": art.get("text") or "",
-                "paragraphs": art.get("paragraphs") or [],
-                "score": round(score, 3),
-                "cite": f"《{book['title']}》{art.get('no_cn') or ''}",
-                "validity": v,
-            }
-        )
+        raw_hits.append((book, art, score))
+    # 有向量索引就 BM25 + 余弦混排；没有就原样用 BM25（降级不改排序）
+    hits = _rank_hits(q, raw_hits, books, asked_no)
     # 同分时先地方、后层级：这是「适用性」的先验，不是相关性判断。
     hits.sort(key=lambda h: (
         -float(h["score"]), -int(h["region_rank"]), -int(h["level_rank"]), int(h["no"] or 0)

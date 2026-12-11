@@ -6094,6 +6094,29 @@ def test_lawbook() -> None:
     finally:
         lawbook.delete_book(old["id"])
 
+    # 口语改写：政务语境里「材料不齐」就是「补正」，不是建筑材料
+    check("口语改写：材料不齐→补正",
+          lawbook._rewrite("材料不齐全怎么办") == "补正 申请", lawbook._rewrite("材料不齐全怎么办"))
+    check("口语改写：回音→答复",
+          lawbook._rewrite("申请之后多久能有回音") == "答复 工作日", lawbook._rewrite("申请之后多久能有回音"))
+
+    # 向量索引的两种状态：不可用不影响 BM25；可用时语义命中能补进来
+    import lawindex
+    orig_available, orig_vec_search = lawindex.available, lawindex.search
+    try:
+        lawindex.available = lambda: False
+        fallback = lawbook.search("申请公开多久能答复", limit=3)
+        check("向量不可用时仍走 BM25", bool(fallback) and fallback[0]["no"] == 4,
+              str([(h["no"], h["score"]) for h in fallback]))
+        lawindex.available = lambda: True
+        lawindex.search = lambda q, k=60: [{"book_id": book["id"], "no": 2, "score": 0.72}]
+        merged = lawbook.search("甲乙丙丁戊")
+        check("向量命中能补进结果",
+              any(h["no"] == 2 and h["semantic"] > 0 for h in merged),
+              str([(h["no"], h["semantic"]) for h in merged]))
+    finally:
+        lawindex.available, lawindex.search = orig_available, orig_vec_search
+
     stats = lawbook.stats()
     check("统计口径一致", stats["books"] >= 1 and stats["articles"] >= 4, str(stats))
     check("删除法规", lawbook.delete_book(book["id"]) is True, "")

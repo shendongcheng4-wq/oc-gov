@@ -122,6 +122,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--effective", default="", help="施行日期 2026-01-01")
     ap.add_argument("--source-url", default="", help="原文链接")
     ap.add_argument("--keep", action="store_true", help="同名法规已存在时跳过（默认整本替换）")
+    ap.add_argument("--no-embed", action="store_true", help="不更新法条向量索引（模型不可用/只想快导）")
     ap.add_argument("--domain", default="",
                     help="强制归到某个域（id 或中文名）；留空则按书名判")
     ap.add_argument("--no-rag", action="store_true", help="只入条级结构，不把全文放进分类库")
@@ -159,6 +160,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[import] ! manifest 解析失败（{exc}），按无元数据处理")
 
     ok, skipped, failed, no_meta = 0, 0, 0, []
+    added_ids: list[str] = []
     # 全文按书进各自的域库：同一批法规可能分属不同域。
     docs_by_base: dict[str, dict[str, dict]] = {}
     for path in files:
@@ -251,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"[import] ! 《{title}》全文入库失败（条级仍会入库）：{exc}")
             if doc is not None:
                 kb_id, doc_id = base["id"], doc["id"]
-        lawbook.add_book(
+        added = lawbook.add_book(
             title=title,
             text=text,
             doc_no=meta.get("doc_no") or "",
@@ -267,7 +269,23 @@ def main(argv: list[str] | None = None) -> int:
             doc_id=doc_id,
             replace=not args.keep,
         )
+        if added.get("id"):
+            added_ids.append(str(added["id"]))
         ok += 1
+
+    # 新入库的法规补向量：只同步这几本，不全量重算。模型不可用就跳过，不挡入库。
+    if added_ids and not args.no_embed:
+        try:
+            import lawindex
+
+            if lawindex.available():
+                scope = [b for b in lawbook._state()["books"] if str(b["id"]) in set(added_ids)]
+                got = lawindex.sync(scope)
+                print(f"[import] 向量索引：+{got['embedded']} 条（索引共 {got['articles']} 条）")
+            else:
+                print("[import] 向量索引跳过：模型不可用，检索继续走 BM25")
+        except Exception as exc:  # noqa: BLE001 —— 向量坏了不该连坐条文入库
+            print(f"[import] ! 向量索引更新失败（不影响条文入库）：{exc}")
 
     stats = lawbook.stats()
     print(f"\n[import] 完成：{ok} 部入库 / 跳过 {skipped} / 失败 {failed}；"
