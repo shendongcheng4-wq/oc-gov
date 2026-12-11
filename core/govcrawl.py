@@ -37,7 +37,7 @@ _LOCK = threading.Lock()
 _RE_CRAWL = re.compile(r"\[crawl\] 完成：解读 (\d+) 条 / 原文 (\d+) 条")
 _RE_DOC = re.compile(r"\[doc\] 完成：(\d+) 份入库 / 跳过 (\d+) / 失败 (\d+)")
 _RE_LAW = re.compile(r"\[import\] 完成：(\d+) 部入库 / 跳过 (\d+) / 失败 (\d+)；库里共 (\d+) 部 (\d+) 条")
-_RE_SKIP = re.compile(r"未到 [\d.]+ 小时，跳过")
+_RE_SKIP = re.compile(r"未到 [\d.]+ 小时，跳过|距上次不足 [\d.]+ 小时，跳过")
 _RE_POLICY = re.compile(r"\[policy\] 落盘 (\d+) 篇")
 
 
@@ -119,24 +119,22 @@ def _watch(proc: subprocess.Popen, job: dict[str, Any]) -> None:
             _PROC = None
 
 
-def start(
-    due_hours: float = 0.0,
-    delay: float = 2.0,
-    who: str = "",
-    kind: str = "local",
-    limit: int = 20,
-) -> dict[str, Any]:
-    """起一个采集。已在跑就返回现状，不会再起第二个。
+def _spawn(
+    kind: str,
+    due_hours: float,
+    delay: float,
+    who: str,
+    limit: int,
+) -> tuple[subprocess.Popen | None, dict[str, Any]] | None:
+    """起一个子进程并写 job.json；已有采集在跑时返回 None。
 
-    `kind="local"` 抓溧阳/常州，`kind="policy"` 抓江苏省政府/国务院。
-    两者写同一个 `job.json`/`last_run.log`，所以内置调度必须**串行**跑：
-    先地方、等它结束，再上级。
+    调用方负责在进程结束后清 `_PROC` 并写最终结果 —— `_watch` 和 `_watch_all`
+    两条路都要用同一套起进程逻辑。
     """
     global _PROC
     with _LOCK:
         if _PROC is not None and _PROC.poll() is None:
-            return {"ok": True, "started": False, "running": True, "job": _read_job(),
-                    "note": "已经有一个采集在跑，等它结束"}
+            return None
         CRAWL_DIR.mkdir(parents=True, exist_ok=True)
         if kind == "policy":
             cmd = [
@@ -160,7 +158,7 @@ def start(
             job = {"state": "failed", "started_at": int(time.time()), "who": who,
                    "kind": kind, "tail": [f"起不来：{exc}"]}
             _write_job(job)
-            return {"ok": False, "started": False, "error": str(exc), "job": job}
+            return None, job
         job = {
             "state": "running",
             "started_at": int(time.time()),
@@ -174,7 +172,112 @@ def start(
         }
         _write_job(job)
         _PROC = proc
+    return proc, job
+
+
+def start(
+    due_hours: float = 0.0,
+    delay: float = 2.0,
+    who: str = "",
+    kind: str = "local",
+    limit: int = 20,
+) -> dict[str, Any]:
+    """起单个采集（地方或上级）。保留给脚本/测试；界面按钮走 start_all。"""
+    spawned = _spawn(kind, due_hours, delay, who, limit)
+    if spawned is None:
+        return {"ok": True, "started": False, "running": True, "job": _read_job(),
+                "note": "已经有一个采集在跑，等它结束"}
+    proc, job = spawned
+    if proc is None:
+        return {"ok": False, "started": False, "error": "起不来", "job": job}
     threading.Thread(target=_watch, args=(proc, job), daemon=True).start()
+    return {"ok": True, "started": True, "running": True, "job": job}
+
+
+def _watch_all(
+    first_proc: subprocess.Popen,
+    first_job: dict[str, Any],
+    due_hours: float,
+    delay: float,
+    who: str,
+    limit: int,
+) -> None:
+    """串行跑地方 → 上级，最后把两段结果合成一个 job。
+
+    两段写同一个 log/job，不能并行；地方跑完再起上级，避免 WAF 与状态互相覆盖。
+    """
+    global _PROC
+    code = first_proc.wait()
+    local_text = ""
+    try:
+        local_text = LOG_FILE.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        pass
+    local_tail = _tail()
+    local_sum = _summary(local_text)
+    with _LOCK:
+        if _PROC is first_proc:
+            _PROC = None
+
+    spawned = _spawn("policy", due_hours, delay, who, limit)
+    pcode = -1
+    policy_tail: list[str] = []
+    policy_sum: dict[str, Any] = {}
+    if spawned:
+        pproc, _pjob = spawned
+        if pproc is not None:
+            pcode = pproc.wait()
+            try:
+                policy_text = LOG_FILE.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                policy_text = ""
+            policy_tail = _tail()
+            policy_sum = _summary(policy_text)
+            with _LOCK:
+                if _PROC is pproc:
+                    _PROC = None
+        else:
+            pcode = -1
+    else:
+        policy_tail = ["上级采集：已有任务在跑，跳过"]
+
+    first_job.update(
+        {
+            "state": "done" if code == 0 and pcode == 0 else "failed",
+            "ended_at": int(time.time()),
+            "exit_code": 0 if code == 0 and pcode == 0 else (code or pcode),
+            "summary": {**local_sum, **policy_sum},
+            "tail": (local_tail[-3:] + policy_tail[-3:])[-6:],
+            "phases": [
+                {"kind": "local", "exit_code": code, "summary": local_sum},
+                {"kind": "policy", "exit_code": pcode, "summary": policy_sum},
+            ],
+        }
+    )
+    _write_job(first_job)
+
+
+def start_all(
+    due_hours: float = 0.0,
+    delay: float = 2.0,
+    who: str = "",
+    limit: int = 20,
+) -> dict[str, Any]:
+    """界面「采集」按钮：地方 + 上级一次跑完。"""
+    spawned = _spawn("local", due_hours, delay, who, limit)
+    if spawned is None:
+        return {"ok": True, "started": False, "running": True, "job": _read_job(),
+                "note": "已经有一个采集在跑，等它结束"}
+    proc, job = spawned
+    if proc is None:
+        return {"ok": False, "started": False, "error": "起不来", "job": job}
+    job["kind"] = "all"
+    _write_job(job)
+    threading.Thread(
+        target=_watch_all,
+        args=(proc, job, due_hours, delay, who, limit),
+        daemon=True,
+    ).start()
     return {"ok": True, "started": True, "running": True, "job": job}
 
 

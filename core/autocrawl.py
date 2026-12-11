@@ -88,21 +88,19 @@ def _run(state: dict) -> None:
         return
     started = int(time.time())
     _log(f"开始自动采集（地方 → 上级，上级每次最多 {LIMIT} 条）")
+    got = govcrawl.start_all(due_hours=24, who="自动采集", limit=LIMIT)
     notes = []
-    for kind, label in (("local", "地方"), ("policy", "上级")):
-        got = govcrawl.start(due_hours=24, who="自动采集", kind=kind, limit=LIMIT)
-        if got.get("started"):
-            _log(f"{label}采集已启动")
-        elif got.get("running"):
-            _log(f"{label}采集：已有任务在跑，等它结束")
-        else:
-            notes.append(f"{label}起不来：{got.get('error') or got.get('note') or '未知'}")
-            _log(notes[-1])
-        _wait_idle(kind)
-        st = govcrawl.status()
-        job = st.get("job") or {}
-        if job.get("state") == "failed":
-            notes.append(f"{label}失败（退出码 {job.get('exit_code')}）")
+    if got.get("started"):
+        _log("采集已启动（地方跑完自动接上级）")
+    elif got.get("running"):
+        _log("已有任务在跑，等它结束")
+    else:
+        notes.append(f"起不来：{got.get('error') or got.get('note') or '未知'}")
+        _log(notes[-1])
+    _wait_idle("all")
+    job = govcrawl.status().get("job") or {}
+    if job.get("state") == "failed":
+        notes.append(f"采集失败（退出码 {job.get('exit_code')}）")
     state.update(
         {
             "last_run": started,

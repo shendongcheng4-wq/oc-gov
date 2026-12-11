@@ -2638,9 +2638,9 @@ class Handler(BaseHTTPRequestHandler):
                     due_hours = max(0.0, float(raw_due)) if raw_due not in (None, "") else 0.0
                 except (TypeError, ValueError):
                     due_hours = 0.0
-                got = govcrawl_mod.start(due_hours=due_hours, who=who)
+                got = govcrawl_mod.start_all(due_hours=due_hours, who=who, limit=20)
                 if got.get("started"):
-                    audit.user_event(who or "anonymous", "knowledge.crawl", "gov_crawl",
+                    audit.user_event(who or "anonymous", "knowledge.crawl", "gov_crawl+policy",
                                      {"due_hours": due_hours})
                     return self._json({
                         **got,

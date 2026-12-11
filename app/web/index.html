@@ -4277,7 +4277,7 @@ html.ask-fold .ask-rail{display:flex}
             <!-- 采集入口放在库里，不藏在定时任务里：这是知识库自己的运维动作，
                  用户看到清单少了什么，第一反应就是在这里补，而不是去翻计划任务。
                  跑起来要两三分钟，所以按钮只管「起」，进度用下面那行小字说。 -->
-            <button type="button" class="kl-crawl" id="kbCrawl" title="扫一遍溧阳、常州两站的政策文件栏目，把新的文件抓回来入库；已有条目不重抓">⟳ 采集</button>
+            <button type="button" class="kl-crawl" id="kbCrawl" title="扫一遍溧阳、常州、江苏省政府、国务院政策文件库，把新文件抓回来入库；已有条目不重抓">⟳ 采集</button>
             <!-- 上传入口就在知识库里：上传、建库、删库都在这页完成，不再另开一个
                  「上传文档」弹窗。两个入口是上一版留下的问题 —— 用户只认「库」这一个
                  概念，另一个入口只会让人以为库就这些。
@@ -14634,10 +14634,12 @@ function kbCrawlResult(job) {
   if (s.skipped_by_due) return "刚采过，跳过";
   const news = Number(s.news || 0);
   const books = Number(s.imported_books || 0);
-  if (!news && !books) return "没有新文件";
+  const policy = Number(s.policy_saved || 0);
+  if (!news && !books && !policy) return "没有新文件";
   const bits = [];
   if (news) bits.push(`+${news} 篇解读`);
   if (books) bits.push(`+${books} 部法规`);
+  if (policy) bits.push(`+${policy} 篇上级文件`);
   return bits.join(" · ");
 }
 
@@ -14651,7 +14653,9 @@ function kbCrawlPaint(st) {
   // 左栏顶那一排按钮只有「上传入库」带说明，采集是第二动作，字压到最短：
   // 进度不写在按钮上（按钮跟着变宽变窄，会把旁边那颗按钮推走），写在下面的小字里
   btn.textContent = run ? "⟳ 采集中" : "⟳ 采集";
-  btn.title = run ? "正在采集：扫溧阳、常州两站的政策文件栏目" : "扫一遍溧阳、常州两站的政策文件栏目，把新的文件抓回来入库；已有条目不重抓";
+  btn.title = run
+    ? "正在采集：溧阳、常州、江苏省政府、国务院政策文件库"
+    : "扫一遍溧阳、常州、江苏省政府、国务院政策文件库，把新文件抓回来入库；已有条目不重抓";
   if (run) {
     const sec = Number(job.elapsed || 0);
     const mm = String(Math.floor(sec / 60)).padStart(2, "0");
