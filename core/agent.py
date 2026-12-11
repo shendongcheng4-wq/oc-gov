@@ -485,6 +485,13 @@ def tools_schema(*, team: bool = False) -> list[dict[str, Any]]:
                             "type": "boolean",
                             "description": "用户明确说「只看现行有效」「排除已废止」时设 true；默认 false。",
                         },
+                        "doc_only_valid": {
+                            "type": "boolean",
+                            "description": (
+                                "制度与政策原文只查现行有效：用户明确说「只看现行」「排除废止/未施行」"
+                                "时设 true；默认 false。已废止、未施行、未标时效的都会排除。"
+                            ),
+                        },
                     },
                     "required": ["query"],
                 },
@@ -569,9 +576,9 @@ SYSTEM = """你是溧阳市政府工作台的问数助手，在常务会前给�
    「《条例》第X条」的引用，照抄那个写法，不要自己改条号、也不要引没检索到的条。
    问「制度怎么定的」「文件要求几天办结」同样是 search_knowledge：制度命中带「第几部分」，
    政策动态标着「仅作参考」—— 那个只能当背景写，不能写成「根据《X》规定」。
-   用户点名层级或地域（「国家法律怎么定」「江苏省条例」「溧阳的规定」）或说「只看现行
-   有效」时，search_knowledge 带 `law_level` / `law_region` / `law_only_valid`；没点名
-   就不要带 —— 硬筛会把本来更相关的上位法筛掉。
+   用户点名层级或地域（「国家法律怎么定」「江苏省条例」「溧阳的规定」）时，法条部分带
+   `law_level` / `law_region`；说「只看现行有效」时，法条带 `law_only_valid`、制度与
+   政策原文带 `doc_only_valid`。没点名就不要带 —— 硬筛会把本来更相关的上位法筛掉。
 2. **不确定就问，别猜。** 拿不准指的是哪个指标、单月还是累计、哪一期，调 clarify 问一句。
    猜错一个指标比问一句的代价大得多 —— 用户拿到的是一个看着正常的错数。
 3. **答案里每个数都要有出处。** 只能用工具返回的数。要算新数（比如用相邻两期累计相减得单月），
@@ -729,6 +736,9 @@ def _law_state_tag(v: dict[str, Any]) -> str:
         return f"尚未施行·{label}" if label else "尚未施行"
     if state == "expired":
         return f"已废止·{label}" if label else "已废止"
+    if state in ("", "unknown"):
+        # 没填时效的不能默认它有效 —— 政务库里大量文件没有日期，但引用前要能看见
+        return "未标时效"
     return "现行有效"
 
 
@@ -1189,6 +1199,7 @@ def _run_tool(
         if law_region not in _LAW_REGIONS:
             law_region = ""
         law_only_valid = bool(args.get("law_only_valid"))
+        doc_only_valid = bool(args.get("doc_only_valid"))
         person = people_mod.meta(person_id)
         kb = knowledge_mod.answer(query, person)
         # 法规条文是另一套索引（按条切、BM25），和系统记录分开检。两个都空才算没有，
@@ -1212,7 +1223,7 @@ def _run_tool(
             wanted |= {domain_router.GENERAL["id"], "rule", "news", "keyarea", "govinfo", "law"}
             pids = [b["id"] for b in rag_mod.list_bases() if (b.get("kind") or "") in wanted]
             if pids:
-                docs = rag_mod.search(pids, query, k=3)
+                docs = rag_mod.search(pids, query, k=3, only_valid=doc_only_valid)
         except Exception:  # noqa: BLE001 —— 资料库坏了不该连带整轮问答失败
             docs = []
         if kb.get("refused") and not laws and not docs:
@@ -1238,14 +1249,17 @@ def _run_tool(
             lines.append(f"〔法条·{tag}〕{h['cite']}：{h['text']}")
         for h in docs:
             loc = _doc_loc(h.get("meta") or {})
+            # 时效跟着制度一起给：已废止 / 尚未施行 / 未标时效，不能只写「制度」
+            # 让模型默认它是现行依据。
+            doc_tag = _law_state_tag(h.get("validity") or {})
             if h.get("role") == "news":
                 # 报道不是规定。标明「仅作参考」是给模型的一句话约束：
                 # 它会把这段当背景写进行文，但不会写成「根据《X》规定」。
                 lines.append(
-                    f"〔政策动态·仅作参考，不作依据〕{h['doc_name']}《{loc}》：{h['text']}"
+                    f"〔政策动态·仅参考，不作依据·{doc_tag}〕{h['doc_name']}《{loc}》：{h['text']}"
                 )
             else:
-                lines.append(f"〔制度〕{h['doc_name']}《{loc}》：{h['text']}")
+                lines.append(f"〔制度·{doc_tag}〕{h['doc_name']}《{loc}》：{h['text']}")
         return (
             "\n".join(lines)[:TOOL_RESULT_LIMIT],
             {"kind": "knowledge", "kb": kb, "laws": laws, "docs": docs},

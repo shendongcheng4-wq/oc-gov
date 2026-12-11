@@ -429,6 +429,16 @@ def validity(doc: dict[str, Any] | None, today: date | None = None) -> dict[str,
     return out
 
 
+def is_active(v: dict[str, Any] | None) -> bool:
+    """能不能当「现行有效」用：只有 state=valid 才算。
+
+    已废止、尚未施行不算；**未标时效的也不算** —— 用户明确要「只看现行」时，
+    系统不能替没核对过的文件背书。默认检索（only_valid=False）仍会保留它们，
+    并在结果里标「未标时效」。
+    """
+    return str((v or {}).get("state") or "unknown") == "valid"
+
+
 def set_validity(kb_id: str, doc_id: str, *, effective_from: Any = None,
                  effective_to: Any = None, superseded_by: Any = None,
                  doc_no: Any = None) -> dict[str, Any] | None:
@@ -1628,12 +1638,16 @@ def search(
     *,
     k: int = DEFAULT_K,
     char_budget: int = DEFAULT_CHAR_BUDGET,
+    only_valid: bool = False,
 ) -> list[dict[str, Any]]:
     """跨库检索，返回按相关度降序的原文片段，每条带出处。
 
     两个信号取并集：向量分够高（语义相关，允许换说法），或者字面命中（他说的
     字这段里原样有）。只留向量分一条路的话，800 字片段会把短查询稀释到 0.3 上下，
     字面上明摆着写着也检不出来。
+
+    `only_valid=True` 时只返回现行有效的文件（`state=valid`），已废止、尚未施行、
+    未标时效的都不返回。
     """
     q = str(query or "").strip()
     if not q or not kb_ids or k <= 0 or char_budget <= 0:
@@ -1666,6 +1680,8 @@ def search(
             if doc is None:
                 continue
             v = validity(doc)
+            if only_valid and not is_active(v):
+                continue
             # 废止文件**不剔除，只降权**。剔除看着更「干净」，但用户问的很可能
             # 就是那份旧文件（「2019 年那个办法怎么规定的」），搜不到等于系统
             # 假装它不存在。降权让现行文件排在前面，同时把「已废止」如实带出去。

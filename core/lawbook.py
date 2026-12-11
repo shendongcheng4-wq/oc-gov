@@ -784,7 +784,7 @@ def search(
     if region:
         books = [b for b in books if region_of(b) == str(region)]
     if only_valid:
-        books = [b for b in books if not rag.validity(b).get("stale")]
+        books = [b for b in books if rag.is_active(rag.validity(b))]
     pool: list[tuple[dict[str, Any], dict[str, Any], dict[str, int]]] = []
     for book in books:
         for art in book.get("articles") or []:

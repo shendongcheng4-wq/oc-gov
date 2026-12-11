@@ -2201,6 +2201,7 @@ html.embedded .drawer{top:0;height:100%}
   color:var(--ink-2);font:inherit;font-size:11px;padding:0 4px;cursor:pointer;max-width:112px
 }
 .kl-filters select:focus{outline:none;border-color:var(--brand)}
+.kl-filters select[hidden]{display:none}
 .kl-only{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--muted);cursor:pointer;white-space:nowrap}
 .kl-only input{width:12px;height:12px;margin:0;accent-color:var(--brand)}
 .kl-filters .mini{height:26px;padding:0 8px;font-size:11px}
@@ -4311,7 +4312,7 @@ html.ask-fold .ask-rail{display:flex}
             <option value="changzhou">常州市</option>
             <option value="liyang">溧阳市</option>
           </select>
-          <label class="kl-only"><input type="checkbox" id="kbOnlyValid">只看现行有效</label>
+          <label class="kl-only" title="只看现行有效：已废止、尚未施行和未标时效的都会排除"><input type="checkbox" id="kbOnlyValid">只看现行有效</label>
           <button type="button" class="mini" id="kbFilterReset" title="清除层级、地域与时效筛选">重置</button>
         </div>
         <div class="kl-list" id="kbList"></div>
@@ -14738,13 +14739,15 @@ async function loadKb(opts = {}) {
   const qs = new URLSearchParams();
   if (KB.q) { qs.set("q", KB.q); qs.set("limit", "100"); }
   if (KB.kind) qs.set("kind", KB.kind);
-  // 层级/地域只对法条有意义：切到别的类目时后端会忽略，前端也不带，
-  // 免得切换类目后「怎么少了东西」却找不到原因。
-  if (KB.kind === "lawbook") {
+  // 层级/地域只对法条有意义；「只看现行」对法条和制度/政策原文都成立。
+  // 切到别的类目时后端会忽略，前端也不带，免得「怎么少了东西」找不到原因。
+  const lawKind = KB.kind === "lawbook";
+  const docKind = KB_IS_DOC(KB.kind);
+  if (lawKind) {
     if (KB.level) qs.set("level", KB.level);
     if (KB.region) qs.set("region", KB.region);
-    if (KB.onlyValid) qs.set("only_valid", "1");
   }
+  if ((lawKind || docKind) && KB.onlyValid) qs.set("only_valid", "1");
   let d;
   try {
     d = await (await fetch(`/api/knowledge?${qs.toString()}`)).json();
@@ -14824,14 +14827,17 @@ function renderKbChips() {
   if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
-/* 法条筛选条：只在「法条」类目下出现。值从 KB 回填，切到别的类目时保留，
-   切回来还是上次那组筛选 —— 用户不必每切一次就重选。 */
+/* 法条筛选条：法条类目显示层级/地域/只看现行；制度、政策原文类目只显示
+   「只看现行」。值从 KB 回填，切到别的类目时保留，切回来还是上次那组。 */
 function renderKbFilters() {
   const box = $("#kbFilters");
   if (!box) return;
-  const on = KB.kind === "lawbook";
+  const lawKind = KB.kind === "lawbook";
+  const on = lawKind || KB_IS_DOC(KB.kind);
   box.hidden = !on;
   if (!on) return;
+  $("#kbLevel").hidden = !lawKind;
+  $("#kbRegion").hidden = !lawKind;
   $("#kbLevel").value = KB.level;
   $("#kbRegion").value = KB.region;
   $("#kbOnlyValid").checked = KB.onlyValid;

@@ -4111,15 +4111,26 @@ def test_agent() -> None:
     )
 
     # 对话里的法条检索要能吃层级/地域/只看现行：模型带什么参数，就得原样传到
-    # lawbook.search；白名单外的值当没筛，不能把库筛空。
+    # lawbook.search；白名单外的值当没筛，不能把库筛空。制度的 only_valid 同理。
     law_calls: list[dict[str, object]] = []
+    doc_calls: list[dict[str, object]] = []
     orig_law_search = agent_mod.law_mod.search
+    orig_rag_search = agent_mod.rag_mod.search
+    orig_rag_bases = agent_mod.rag_mod.list_bases
 
     def _fake_law_search(query, **kw):
         law_calls.append(dict(kw))
         return []
 
+    def _fake_rag_search(kb_ids, query, **kw):
+        doc_calls.append(dict(kw))
+        return []
+
     agent_mod.law_mod.search = _fake_law_search
+    agent_mod.rag_mod.search = _fake_rag_search
+    agent_mod.rag_mod.list_bases = lambda: [
+        {"id": "kb_test_domain", "kind": "eco", "name": "生态环境"}
+    ]
     try:
         agent_mod._run_tool(
             "search_knowledge",
@@ -4128,6 +4139,7 @@ def test_agent() -> None:
                 "law_level": "行政法规",
                 "law_region": "national",
                 "law_only_valid": True,
+                "doc_only_valid": True,
             },
             question="国家层面的招标规定是什么",
             person_id="mayor",
@@ -4146,6 +4158,8 @@ def test_agent() -> None:
         )
     finally:
         agent_mod.law_mod.search = orig_law_search
+        agent_mod.rag_mod.search = orig_rag_search
+        agent_mod.rag_mod.list_bases = orig_rag_bases
     check(
         "对话法条检索吃层级/地域/仅现行",
         bool(law_calls)
@@ -4155,12 +4169,22 @@ def test_agent() -> None:
         str(law_calls[:1]),
     )
     check(
+        "对话制度检索吃仅现行",
+        bool(doc_calls) and doc_calls[0].get("only_valid") is True,
+        str(doc_calls[:1]),
+    )
+    check(
         "对话法条筛选取值走白名单",
         len(law_calls) > 1
         and law_calls[1].get("level") == ""
         and law_calls[1].get("region") == ""
         and law_calls[1].get("only_valid") is False,
         str(law_calls[1:2]),
+    )
+    check(
+        "未标时效不冒充现行有效",
+        agent_mod._law_state_tag({"state": "unknown", "label": "未标时效"}) == "未标时效",
+        agent_mod._law_state_tag({"state": "unknown", "label": "未标时效"}),
     )
     mt_pay = agent_mod._audit_payload(
         [{"kind": "meeting", "payload": {"meet_draft": {
@@ -6358,7 +6382,7 @@ def test_lawbook() -> None:
           agent_law._law_state_tag({"state": "expired", "label": "2022-01-01"})
           == "已废止·2022-01-01", "")
     check("现行有效不啰嗦", agent_law._law_state_tag({"state": "current"}) == "现行有效", "")
-    check("没有时效信息按现行有效", agent_law._law_state_tag({}) == "现行有效", "")
+    check("没有时效信息按现行有效", agent_law._law_state_tag({}) == "未标时效", "")
 
     # 去重：采回来的稿子可能换一层外衣再来一次（正文是《X 办法》，列表页给的是
     # 「市政府关于印发《X 办法》的通知」）。按书名去重时两边都得剥书名号 ——
@@ -7566,6 +7590,29 @@ def test_http(port: int | None = None) -> None:
                 for i in flt_items
             ),
             str([(i.get("source") or {}).get("report") for i in flt_items][:2]),
+        )
+        # 「只看现行」对法条和制度都生效：法条要排除尚未施行的（水法 2027 才施行）
+        lv2 = get("/api/knowledge?kind=lawbook&only_valid=1")
+        check(
+            "法条仅现行排除尚未施行",
+            (lv2.get("filters") or {}).get("only_valid") is True
+            and all(
+                str((i.get("validity") or {}).get("state")) == "valid"
+                for i in lv2.get("items") or []
+            ),
+            str([(i.get("validity") or {}).get("label") for i in lv2.get("items") or []][:3]),
+        )
+        # 域库（如生态环境）里同时有制度/政策原文/解读，用它验制度的仅现行筛
+        doc_kind_id = "eco" if "eco" in kind_map else "doc"
+        dv = get(f"/api/knowledge?kind={doc_kind_id}&only_valid=1")
+        check(
+            "制度与政策原文仅现行",
+            (dv.get("filters") or {}).get("only_valid") is True
+            and all(
+                str((i.get("validity") or {}).get("state")) == "valid"
+                for i in dv.get("items") or []
+            ),
+            str([(i.get("validity") or {}).get("label") for i in dv.get("items") or []][:3]),
         )
         counts_all = browsed.get("counts") or {}
         doc_kind_ids = set(kind_map)

@@ -885,7 +885,7 @@ def _kb_law_entries(
                 continue
             if region and law_mod.region_of(b) != region:
                 continue
-            if only_valid and v.get("stale"):
+            if only_valid and not rag_mod.is_active(v):
                 continue
             arts = b.get("articles") or []
             body = "\n".join(f"{a['no_cn']} {a['text']}" for a in arts[:3])
@@ -1173,7 +1173,9 @@ def _kb_doc_entry(
     return entry
 
 
-def _kb_doc_entries(q: str = "", limit: int = 0, kind: str = "") -> list[dict[str, Any]]:
+def _kb_doc_entries(
+    q: str = "", limit: int = 0, kind: str = "", only_valid: bool = False
+) -> list[dict[str, Any]]:
     """资料库里的文档，按知识库条目的形状列出来。
 
     - 不带 q：清单模式，取每篇开头三块当预览。**不设阈值、不过滤** —— 和
@@ -1182,12 +1184,16 @@ def _kb_doc_entries(q: str = "", limit: int = 0, kind: str = "") -> list[dict[st
       十块，列十遍没有意义；取分最高的那块，并把分数留在条目上供排序。
     - `kind` 非空时只列挂了这个归类的库（清单页的 chip 收窄）。注意「上传文档」
       也是归类的一种（没挂归类的库都算它），所以两边都按归类精确比，不是「全都要」。
+    - `only_valid=True` 时只列现行有效的文件（`state=valid`）；已废止、尚未施行、
+      未标时效的都排除。默认视图不过滤，三者都会如实标出。
     """
     bases = rag_mod.list_bases()
     all_docs = rag_mod.browse_documents()
     if kind:
         bases = [b for b in bases if (str(b.get("kind") or "").strip() or "doc") == kind]
         all_docs = [d for d in all_docs if (d.get("kb_kind") or "doc") == kind]
+    if only_valid:
+        all_docs = [d for d in all_docs if rag_mod.is_active(rag_mod.validity(d))]
     if not bases:
         return []
 
@@ -1224,7 +1230,9 @@ def _kb_doc_entries(q: str = "", limit: int = 0, kind: str = "") -> list[dict[st
             out.append(e)
             seen.add(d["id"])
 
-    hits = rag_mod.search([b["id"] for b in bases], q, k=k)
+    hits = rag_mod.search(
+        [b["id"] for b in bases], q, k=k, only_valid=only_valid
+    )
     if not hits:
         return out
     by_id = {d["id"]: d for d in docs}
@@ -2086,7 +2094,7 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         items = [] if is_doc_kind else knowledge_mod.browse(person, kind or None)
                         if is_doc_kind or not kind:
-                            items += _kb_doc_entries(kind=kind)
+                            items += _kb_doc_entries(kind=kind, only_valid=only_valid)
                         # 「全部」里也要出现法条，否则它只能靠 chip 才找得到，
                         # 等于默认视图里没有法规这一层。
                         if not kind:
@@ -2116,7 +2124,7 @@ class Handler(BaseHTTPRequestHandler):
                         # 两路分数不同源：系统记录是「余弦 + 硬信号」（编号精确命中能
                         # 加到 1.0），上传文档是纯余弦。合并排序时系统记录天然靠前，
                         # 这是想要的次序 —— 台账/口径是现成的答案，文件是要读的原文。
-                        items = items + _kb_doc_entries(q, limit, kind=kind)
+                        items = items + _kb_doc_entries(q, limit, kind=kind, only_valid=only_valid)
                         items.sort(key=lambda e: float(e.get("score") or 0), reverse=True)
                     if not kind:
                         # 法条一路是 BM25，分值和上面两路不同源，但都在 0—2 之间，
