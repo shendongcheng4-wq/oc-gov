@@ -9659,6 +9659,48 @@ def test_domain_router() -> None:
           all(dom_kb.name(d["id"]) == d["label"] for d in dom_router.DOMAINS), "")
 
 
+def test_policy_crawl() -> None:
+    """上级政策采集：两种列表模板 + 正文头去重。"""
+    print("\n[20d] 上级政策文件采集")
+    sys.path.insert(0, str(ROOT / "tools"))
+    import policy_crawl as pc
+
+    js = (
+        '<li><a title="省政府办公厅关于印发X的通知" target="_blank" '
+        'href="http://www.jiangsu.gov.cn/art/2026/12/4/art_46144_1.html">X</a>'
+        "<b>2026-12-04</b></li>"
+    )
+    got = pc.parse_js(js)
+    check(
+        "江苏列表能解析",
+        len(got) == 1
+        and got[0]["url"].endswith("art_46144_1.html")
+        and got[0]["date"] == "2026-12-04"
+        and got[0]["title"].startswith("省政府办公厅"),
+        str(got),
+    )
+    gov = (
+        '<a href="../202601/content_1.htm" target="_blank">\n'
+        "国务院关于同意某事项的批复</a>\n"
+        '<span class="date">\n2026-01-29</span>'
+    )
+    got = pc.parse_gov(gov, "https://www.gov.cn/zhengce/zhengceku/gwywj/home.htm")
+    check(
+        "国务院列表能解析并补全相对地址",
+        len(got) == 1
+        and got[0]["url"] == "https://www.gov.cn/zhengce/zhengceku/202601/content_1.htm"
+        and got[0]["date"] == "2026-01-29",
+        str(got),
+    )
+    body = "省政府办公厅关于印发X的通知\n（苏政办发〔2026〕63号）\n2026年12月4日\n各市、县人民政府：\n正文。"
+    check(
+        "正文头去掉标题/文号/日期",
+        pc._trim_head(body, "省政府办公厅关于印发X的通知")
+        == "各市、县人民政府：\n正文。",
+        repr(pc._trim_head(body, "省政府办公厅关于印发X的通知")),
+    )
+
+
 def main() -> int:
     test_data_layer()
     test_alerts()
@@ -9694,6 +9736,7 @@ def main() -> int:
     test_rag()
     test_domain_router()
     test_lawbook()
+    test_policy_crawl()
     test_harness()
     test_frontend_theme()
     test_frontend_sidebar()

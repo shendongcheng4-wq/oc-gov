@@ -307,11 +307,19 @@ def _slice_container(html: str, spec: list[tuple[str, str]]) -> str:
     去搜会先撞上样式表，切出来的是整页 —— 正文只有六十几个字，页脚却全进来了。
     """
     for attr, value in spec:
-        m = re.search(
-            r"<(?:div|td|article|section|main)[^>]*?\b%s\s*=\s*['\"]%s['\"][^>]*>"
-            % (attr, re.escape(value)),
-            html,
-        )
+        # class 允许「多类名」：国务院政策文件库的正文是
+        # `class="border-table noneBorder pages_content"`，只认整串会切不到。
+        if attr == "class":
+            pat = (
+                r"<(?:div|td|article|section|main|table)[^>]*?\bclass\s*=\s*['\"][^'\"]*"
+                r"\b%s\b[^'\"]*['\"][^>]*>" % re.escape(value)
+            )
+        else:
+            pat = (
+                r"<(?:div|td|article|section|main|table)[^>]*?\b%s\s*=\s*['\"]%s['\"][^>]*>"
+                % (attr, re.escape(value))
+            )
+        m = re.search(pat, html, re.I)
         if not m:
             continue
         rest = html[m.start() :]

@@ -1,4 +1,4 @@
-﻿# oc-gov · AI 市长工作台
+# oc-gov · AI 市长工作台
 
 > ⚠️ **开发中**：功能与接口仍在变动，不建议用于生产环境。11 个指标里只有 GDP 接了公开发布的真实年度值（2025 年 1746.29 亿元），其余是构造的演示值；没有对接任何实时政务数据接口。
 
@@ -647,7 +647,7 @@ python tools/doc_import.py --dir data/doc_src/news --chunk whole --role news    
 
 ## 采集自动化（`tools/gov_crawl.py`）
 
-两站一起采：溧阳站有自己的规范性文件和解读，常州站是上级文件的本源（溧阳有些文件在本地只挂一条外链）。
+**地方两站 + 上级两源**：溧阳、常州两站采本级政策文件与解读；江苏省政府、国务院政策文件库另走 `tools/policy_crawl.py`（见下一节）。溧阳站有自己的规范性文件和解读，常州站是上级文件的本源（溧阳有些文件在本地只挂一条外链）。
 
 ```bash
 python tools/gov_crawl.py                       # 只扫列表，报「有哪些新的」
@@ -670,6 +670,28 @@ python tools/gov_crawl.py --due 24 --fetch --import   # 距上次成功不足 24
 | 常州 | 政府文件、政府办文件 | 条款齐全走条级库，其余按域入库 |
 
 **不再按栏目建库**：栏目说的是「这是什么材料」，参谋域说的是「该谁读」。同一批规范性文件里，产业政策进经济运行、河道办法进生态环境、公积金办法进民生保障 —— 库由标题判域决定（`core/domain_router`），导入器逐篇判、逐篇入。
+
+### 上级政策文件（`tools/policy_crawl.py`）
+
+地方两站只到市/县；省里、国家层面的政策文件另有一条通道，避免问「省里怎么要求」时只有省法规、没有省政府文件。
+
+| 来源 | 栏目 | 列表 |
+|---|---|---|
+| 江苏省人民政府 | 省政府及办公厅文件 | `col/col76841`，`dataproxy.jsp?page=N` 分页 |
+| 中国政府网 | 国务院文件、国务院部门文件 | `zhengceku/gwywj/home.htm`、`bmwj/home.htm` |
+
+```bash
+python tools/policy_crawl.py --site all --limit 20                 # 只列新条目
+python tools/policy_crawl.py --site all --limit 20 --fetch         # 抓正文落盘
+python tools/policy_crawl.py --site all --limit 20 --fetch --import  # 抓完入库
+python tools/policy_crawl.py --due 24 --fetch --import             # 定时任务用
+```
+
+- **全部进 `data/doc_src/rule`**，按标题判域进各参谋域库；**不进 `law_src`** —— 这些是政策文件，不是法规，哪怕正文有条款也不冒充「行政规范性文件」。法规库仍是人工核过的另一条线。
+- 入库前按书名查 `lawbook.find_by_title`：国务院文件里的「条例/规定」如果法规库已有，跳过，避免同一份文件出现两遍。
+- 增量记在 `data/crawl/policy_state.json`；江苏列表一次返回 301 条，`--limit` 控制每站抓几条。
+- 正文只认 `article_content`（江苏）/`pages_content`（国务院）；只抓正文，不抓附件里的表格/清单。
+- 2026-12-11 首批入库 **24 篇**（江苏 12、国务院 12），政策文档从 207 → 231；问「残疾人事业规划」「服务消费新增长点」已能引到省政府/国务院文件。
 
 **栏目页是壳，真列表在 iframe 里**（这是「政策文件库常年 0 条」的真正原因）：溧阳把列表放在信息公开系统（`index.php?...&catid=…`），常州老框架页用脚本把 `furl` 塞进 `FrameMoreInfo`。现在两种都由 `_iframe_src()` 跟进一层再解析 —— 不跟进，那 5 个政策文件栏目永远是 0 条，只有解读栏有东西。
 
