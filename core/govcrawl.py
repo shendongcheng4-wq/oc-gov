@@ -28,6 +28,7 @@ JOB_FILE = CRAWL_DIR / "job.json"
 LOG_FILE = CRAWL_DIR / "last_run.log"
 STATE_FILE = CRAWL_DIR / "state.json"
 SCRIPT = ROOT / "tools" / "gov_crawl.py"
+POLICY_SCRIPT = ROOT / "tools" / "policy_crawl.py"
 
 _PROC: subprocess.Popen | None = None
 _LOCK = threading.Lock()
@@ -37,6 +38,7 @@ _RE_CRAWL = re.compile(r"\[crawl\] 完成：解读 (\d+) 条 / 原文 (\d+) 条"
 _RE_DOC = re.compile(r"\[doc\] 完成：(\d+) 份入库 / 跳过 (\d+) / 失败 (\d+)")
 _RE_LAW = re.compile(r"\[import\] 完成：(\d+) 部入库 / 跳过 (\d+) / 失败 (\d+)；库里共 (\d+) 部 (\d+) 条")
 _RE_SKIP = re.compile(r"未到 [\d.]+ 小时，跳过")
+_RE_POLICY = re.compile(r"\[policy\] 落盘 (\d+) 篇")
 
 
 def _read_job() -> dict[str, Any]:
@@ -77,6 +79,9 @@ def _summary(text: str) -> dict[str, Any]:
         out["books_total"], out["articles_total"] = int(m.group(4)), int(m.group(5))
     if _RE_SKIP.search(text):
         out["skipped_by_due"] = True
+    m = _RE_POLICY.search(text)
+    if m:
+        out["policy_saved"] = int(m.group(1))
     return out
 
 
@@ -114,18 +119,36 @@ def _watch(proc: subprocess.Popen, job: dict[str, Any]) -> None:
             _PROC = None
 
 
-def start(due_hours: float = 0.0, delay: float = 2.0, who: str = "") -> dict[str, Any]:
-    """起一个采集。已在跑就返回现状，不会再起第二个。"""
+def start(
+    due_hours: float = 0.0,
+    delay: float = 2.0,
+    who: str = "",
+    kind: str = "local",
+    limit: int = 20,
+) -> dict[str, Any]:
+    """起一个采集。已在跑就返回现状，不会再起第二个。
+
+    `kind="local"` 抓溧阳/常州，`kind="policy"` 抓江苏省政府/国务院。
+    两者写同一个 `job.json`/`last_run.log`，所以内置调度必须**串行**跑：
+    先地方、等它结束，再上级。
+    """
     global _PROC
     with _LOCK:
         if _PROC is not None and _PROC.poll() is None:
             return {"ok": True, "started": False, "running": True, "job": _read_job(),
                     "note": "已经有一个采集在跑，等它结束"}
         CRAWL_DIR.mkdir(parents=True, exist_ok=True)
-        cmd = [
-            sys.executable, "-X", "utf8", str(SCRIPT),
-            "--due", str(due_hours), "--fetch", "--import", "--delay", str(delay),
-        ]
+        if kind == "policy":
+            cmd = [
+                sys.executable, "-X", "utf8", str(POLICY_SCRIPT),
+                "--due", str(due_hours), "--fetch", "--import",
+                "--site", "all", "--limit", str(max(1, int(limit))),
+            ]
+        else:
+            cmd = [
+                sys.executable, "-X", "utf8", str(SCRIPT),
+                "--due", str(due_hours), "--fetch", "--import", "--delay", str(delay),
+            ]
         log = open(LOG_FILE, "w", encoding="utf-8")
         try:
             proc = subprocess.Popen(
@@ -135,7 +158,7 @@ def start(due_hours: float = 0.0, delay: float = 2.0, who: str = "") -> dict[str
         except OSError as exc:
             log.close()
             job = {"state": "failed", "started_at": int(time.time()), "who": who,
-                   "tail": [f"起不来：{exc}"]}
+                   "kind": kind, "tail": [f"起不来：{exc}"]}
             _write_job(job)
             return {"ok": False, "started": False, "error": str(exc), "job": job}
         job = {
@@ -144,6 +167,7 @@ def start(due_hours: float = 0.0, delay: float = 2.0, who: str = "") -> dict[str
             "ended_at": 0,
             "pid": proc.pid,
             "who": who,
+            "kind": kind,
             "due_hours": due_hours,
             "cmd": " ".join(cmd[1:]),
             "tail": [],

@@ -6901,6 +6901,13 @@ def test_http(port: int | None = None) -> None:
 
     check("/api/health", health.get("ok") is True, str(health))
     check("健康检查报告模型状态", "planner" in health, str(health.keys()))
+    crawl_st = get("/api/knowledge/crawl")
+    check(
+        "采集状态带项目内置调度",
+        crawl_st.get("ok") is True
+        and float((crawl_st.get("auto") or {}).get("every_hours") or 0) > 0,
+        str(crawl_st.get("auto")),
+    )
 
     # 权限层上线后写接口要凭 session，匿名调用一律 401/403。这里先登录一次
     # （市长办身份，权限最宽），拿到 sid 后**只给需要授权的写接口**带上 ——

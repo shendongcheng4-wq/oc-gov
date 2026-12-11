@@ -14665,7 +14665,9 @@ function kbCrawlPaint(st) {
   } else if (job.state === "done") {
     kbCrawlNote(`${kbClock(job.ended_at)} ${kbCrawlResult(job)}`);
   } else if (st.last_run) {
-    kbCrawlNote(`上次采集 ${kbClock(st.last_run)}`);
+    const a = st.auto || {};
+    const auto = a.enabled && a.next_run ? ` · 自动采集下次 ${kbClock(a.next_run)}` : "";
+    kbCrawlNote(`上次采集 ${kbClock(st.last_run)}${auto}`);
   }
 }
 

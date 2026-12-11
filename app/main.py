@@ -117,6 +117,7 @@ import meetplan as meetplan_mod  # noqa: E402
 import rag as rag_mod  # noqa: E402
 import lawbook as law_mod  # noqa: E402  —— 法规条文（按条检索、可引用到第几条）
 import govcrawl as govcrawl_mod  # noqa: E402  —— 政策文件采集（知识库里的「采集更新」）
+import autocrawl as autocrawl_mod  # noqa: E402  —— 项目内置的周期采集线程
 import harness as harness_mod  # noqa: E402
 import wemeet as wemeet_mod  # noqa: E402
 import auth  # noqa: E402
@@ -2045,7 +2046,12 @@ class Handler(BaseHTTPRequestHandler):
             # 分成两个接口会让「搜完清空搜索框」变成一次额外的请求。
             if path == "/api/knowledge/crawl":
                 # 采集是异步的：起进程就返回，前端轮询这条查进度
-                return self._json(govcrawl_mod.status())
+                st = govcrawl_mod.status()
+                try:
+                    st["auto"] = autocrawl_mod.status()
+                except Exception:  # noqa: BLE001 —— 调度状态坏了不该连累采集状态
+                    st["auto"] = {"enabled": False}
+                return self._json(st)
 
             if path == "/api/knowledge":
                 qs = parse_qs(urlparse(self.path).query)
@@ -2636,7 +2642,11 @@ class Handler(BaseHTTPRequestHandler):
                 if got.get("started"):
                     audit.user_event(who or "anonymous", "knowledge.crawl", "gov_crawl",
                                      {"due_hours": due_hours})
-                    return self._json({**got, **govcrawl_mod.status()})
+                    return self._json({
+                        **got,
+                        **govcrawl_mod.status(),
+                        "auto": autocrawl_mod.status(),
+                    })
                 return self._json(got)
 
             # ---- 资料库（通用文档 RAG）----
@@ -4982,6 +4992,18 @@ def main() -> None:
     print(
         f"提醒巡检 {'已启动（每 5 分钟）' if worker else '已关闭（OCGOV_NOTIFY_TICK=0）'}；"
         f"外发通道：{chan['mode']}",
+        flush=True,
+    )
+    # 项目内置采集调度：服务跑着就按周期抓地方 + 上级，不依赖系统计划任务。
+    # 首次启动只记时间，下个周期开始；要马上抓点知识库里的「采集更新」。
+    auto_worker = autocrawl_mod.start_worker()
+    print(
+        "自动采集 "
+        + (
+            f"已启动（每 {autocrawl_mod.HOURS:g} 小时：地方 → 上级）"
+            if auto_worker
+            else "已关闭（OCGOV_AUTOCRAWL=0）"
+        ),
         flush=True,
     )
     try:

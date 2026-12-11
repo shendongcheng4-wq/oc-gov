@@ -656,7 +656,7 @@ python tools/gov_crawl.py --fetch --import      # 抓完直接入库
 python tools/gov_crawl.py --due 24 --fetch --import   # 距上次成功不足 24 小时就退出（定时任务用）
 ```
 
-**定时任务**：已建「政策文件每周增量采集」，**每周一 09:00** 跑上面最后一条命令（`--due 24` 只防同一天重复跑，频率由计划本身控制）。失败/被 WAF 拦只报告不重试 —— 地方站连续请求会封 IP。
+**项目内置调度**：服务启动时会拉起 `core/autocrawl.py` 的后台线程，默认**每 168 小时**跑一次，先地方（溧阳/常州）再上级（江苏省政府/国务院），不依赖系统计划任务。首次启动只记时间、下个周期才开始；要立刻抓就点知识库的「采集更新」或手动跑上面的命令。`OCGOV_AUTOCRAWL=0` 关闭，`OCGOV_AUTOCRAWL_HOURS` 改周期，`OCGOV_AUTOCRAWL_TICK` 改检查间隔（默认 1800 秒），`OCGOV_AUTOCRAWL_LIMIT` 改上级每次抓几条。状态在 `data/crawl/auto.json`，`/api/knowledge/crawl` 的 `auto` 字段和知识库采集小字里能看到「下次自动采集」。
 
 **入口有两个，同一个脚本**：知识库弹窗工具条上的 **⟳ 采集更新**（手动），以及每周一 09:00 的定时任务（无人值守）。按钮走 `POST /api/knowledge/crawl` 起子进程、`GET /api/knowledge/crawl` 查进度（`core/govcrawl.py`），跑起来要两三分钟，所以接口只负责「起」，前端每 2.5 秒轮询一次，完成后刷新清单并提示「+N 篇解读 / +N 部法规」。同一时刻只允许一个采集在跑。
 
