@@ -1432,6 +1432,8 @@ html.embedded .drawer{top:0;height:100%}
 /* ---------------- 模型配置弹窗 ---------------- */
 .modal{position:fixed;inset:0;background:rgba(12,22,40,.42);display:none;place-items:center;z-index:60}
 .modal.on{display:grid}
+/* 登录墙本身是 9999：从墙上点「登录」时，弹窗必须抬到它上面，否则开了也看不见 */
+.modal.above-gate{z-index:10000}
 .modal-box{
   width:min(700px,94vw);max-height:86vh;background:var(--surface);border-radius:14px;
   display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 60px rgba(10,30,60,.28);
@@ -1465,6 +1467,27 @@ html.embedded .drawer{top:0;height:100%}
 .modal-x{cursor:pointer;color:var(--faint);font-size:15px;line-height:1}
 .modal-x:hover{color:var(--ink)}
 .modal-body{padding:14px 18px 18px;overflow:auto}
+/* 登录框：这些类以前没有样式，弹窗能开但里面是浏览器默认控件。
+   现在它是未登录时的第一屏，按应用里的表单口径补齐。 */
+.login-box{width:min(460px,92vw)}
+.lg-sec{margin:0 0 16px}
+.lg-sec .set-l b{display:block;font-size:12.5px;color:var(--ink)}
+.lg-sec .set-l span{display:block;font-size:10.5px;color:var(--faint);margin:3px 0 7px;line-height:1.6}
+.login-box .set-input{
+  width:100%;box-sizing:border-box;font:inherit;font-size:12.5px;padding:8px 10px;
+  border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink)
+}
+.login-box .set-input:focus{outline:2px solid var(--brand-soft);border-color:var(--brand)}
+.lg-err{
+  margin:0 0 10px;padding:7px 10px;border-radius:7px;background:var(--danger-bg);
+  border-left:3px solid var(--danger);color:var(--danger);font-size:11.5px
+}
+.lg-act{display:flex;justify-content:flex-end}
+.login-box .btn{
+  font:inherit;font-size:12.5px;padding:8px 26px;border-radius:8px;border:0;cursor:pointer;
+  background:var(--brand);color:#fff
+}
+.login-box .btn:hover{background:var(--brand-2)}
 /* 会议通知：正文是给人改的正式文本，用仿宋、行距按公文来 */
 .notice-box{width:min(760px,94vw)}
 /* 会议助手本身也是一个 .modal（同 z-index 60，且在本弹窗之后入 DOM），
@@ -9493,6 +9516,8 @@ function renderLoginModal(preselected) {
 
 function openLoginModal(preselected) {
   renderLoginModal(preselected);
+  // 从登录墙里点开的登录框要抬到墙上面（墙 9999、弹窗 60，不抬就是「点了没反应」）
+  $("#loginModal").classList.toggle("above-gate", !!document.getElementById("lockGate"));
   $("#loginModal").classList.add("on");
 }
 
