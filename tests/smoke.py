@@ -9942,6 +9942,62 @@ def test_policy_crawl() -> None:
     )
 
 
+def test_lawindex_cache() -> None:
+    """法条向量索引的缓存失效：别的连接一提交，下一次 _load 必须重读。
+
+    以前用主文件 (mtime, size) 做键：同一时钟刻度内的 UPDATE 可能两者都不变，
+    缓存会一直返回旧矩阵。这里模拟「另一个进程（tools/law_reembed.py）改了索引」。
+    """
+    print("[7.1] 法条向量索引缓存失效")
+    import sqlite3
+    import struct
+    import tempfile
+
+    import lawindex
+
+    old_path = lawindex.DB_PATH
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            lawindex.DB_PATH = Path(td) / "law_idx.sqlite"
+            lawindex._close_read_conn()
+            lawindex._drop_cache()
+            try:
+                conn = lawindex._connect()
+                try:
+                    conn.execute(
+                        "INSERT INTO articles(book_id,no,dim,vec,text_hash,updated_at) VALUES(?,?,?,?,?,?)",
+                        ("b1", 1, 2, struct.pack("<2f", 1.0, 0.0), "h1", 0),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+                first = lawindex._load()
+                n1 = len(first["rows"])
+                check("法条索引缓存读到 1 条", n1 == 1, str(n1))
+                other = sqlite3.connect(lawindex.DB_PATH)
+                try:
+                    other.execute(
+                        "INSERT INTO articles(book_id,no,dim,vec,text_hash,updated_at) VALUES(?,?,?,?,?,?)",
+                        ("b1", 2, 2, struct.pack("<2f", 0.0, 1.0), "h2", 0),
+                    )
+                    other.commit()
+                finally:
+                    other.close()
+                second = lawindex._load()
+                check(
+                    "外部提交后法条索引缓存失效",
+                    len(second["rows"]) == 2,
+                    f"{n1} → {len(second['rows'])}",
+                )
+            finally:
+                # 读连接不关，Windows 上 TemporaryDirectory 删不掉这个文件
+                lawindex._close_read_conn()
+    finally:
+        lawindex._close_read_conn()
+        lawindex.DB_PATH = old_path
+        lawindex._drop_cache()
+
+
 def main() -> int:
     test_data_layer()
     test_alerts()
@@ -9977,6 +10033,7 @@ def main() -> int:
     test_rag()
     test_domain_router()
     test_lawbook()
+    test_lawindex_cache()
     test_policy_crawl()
     test_harness()
     test_frontend_theme()

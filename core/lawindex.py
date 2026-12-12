@@ -47,22 +47,39 @@ _BATCH = 32
 MIN_SIM = 0.55
 
 _LOCK = threading.Lock()
-# key = 索引主文件的 (mtime, size)。mat 非空时 rows 只存 (book_id, no)；
-# 没有 numpy 时 rows 存 (book_id, no, array, norm)。
+# 检索缓存：key = (文件身份, data_version)。data_version 只有**别的连接**提交时
+# 才变，跨进程写也认；文件指纹再兜住「索引被删掉重建」这种情况。
+# 读连接常驻（一条）：新开一条连接每次都从 1 开始算 data_version，比不出变化。
+# mat 非空时 rows 只存 (book_id, no)；没有 numpy 时 rows 存 (book_id, no, array, norm)。
 _CACHE: dict[str, Any] = {"key": None, "rows": [], "mat": None}
+_READ_CONN: sqlite3.Connection | None = None
 
 
-def _file_key() -> tuple[int, int] | None:
-    """索引文件指纹。只用主文件的 (mtime, size)：
-    读连接一关，SQLite 会把 WAL 合并回主文件并删掉 -wal，把 WAL 也算进指纹
-    会让「自己读一次」变成「缓存失效一次」。写路径在本进程里显式 _drop_cache()；
-    别的进程改索引，主文件 mtime 在 WAL 合并后同样会变。
-    """
-    try:
-        st = DB_PATH.stat()
-    except OSError:
-        return None
-    return (st.st_mtime_ns, st.st_size)
+def _read_conn() -> sqlite3.Connection | None:
+    global _READ_CONN
+    if _READ_CONN is None:
+        try:
+            _READ_CONN = sqlite3.connect(DB_PATH, timeout=30, check_same_thread=False)
+        except sqlite3.DatabaseError:
+            return None
+    return _READ_CONN
+
+
+def _close_read_conn() -> None:
+    global _READ_CONN
+    if _READ_CONN is not None:
+        try:
+            _READ_CONN.close()
+        except sqlite3.Error:
+            pass
+        _READ_CONN = None
+
+
+def _file_key(conn: sqlite3.Connection) -> tuple[int, int, int, int, int]:
+    """缓存键：文件身份（删掉重建能认出来）+ SQLite data_version（跨连接写能认出来）。"""
+    st = DB_PATH.stat()
+    ver = int(conn.execute("PRAGMA data_version").fetchone()[0])
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, ver)
 
 
 def _drop_cache() -> None:
@@ -231,6 +248,7 @@ def sync(
 
 def clear() -> None:
     """删掉整个索引文件（换模型重建用）。"""
+    _close_read_conn()
     try:
         DB_PATH.unlink(missing_ok=True)
     except OSError:
@@ -239,33 +257,46 @@ def clear() -> None:
 
 
 def _load() -> dict[str, Any]:
-    """把全部向量读进内存。文件没变就用缓存。
+    """把全部向量读进内存。索引没变就用缓存。
 
     有 numpy 时缓存一张归一化矩阵（rows 只留 book_id/no，省一份 14 MB 的
     array 副本）；没有就维持原来的 (book_id, no, array, norm) 逐条列表。
     """
-    key = _file_key()
-    if key is not None and _CACHE["key"] == key:
+    with _LOCK:
+        if not DB_PATH.exists():
+            _close_read_conn()
+            _drop_cache()
+            return _CACHE
+        conn = _read_conn()
+        if conn is None:
+            _drop_cache()
+            return _CACHE
+        try:
+            key = _file_key(conn)
+            if _CACHE["key"] == key:
+                return _CACHE
+            rows = conn.execute("SELECT book_id, no, vec FROM articles").fetchall()
+        except (OSError, sqlite3.DatabaseError):
+            _close_read_conn()
+            _drop_cache()
+            return _CACHE
+        ids = [(str(bid), int(no)) for bid, no, _blob in rows]
+        mat = None
+        if rows:
+            dims = {len(blob) // 4 for _bid, _no, blob in rows}
+            if len(dims) == 1:
+                mat = fastvec.from_blobs([blob for _bid, _no, blob in rows], dims.pop())
+        if mat is not None:
+            out: list[tuple[str, int]] = ids
+        else:
+            out = []
+            for bid, no, blob in rows:
+                vec = array("f")
+                vec.frombytes(blob)
+                norm = math.sqrt(sum(x * x for x in vec)) or 1.0
+                out.append((str(bid), int(no), vec, norm))
+        _CACHE.update(key=key, rows=out, mat=mat)
         return _CACHE
-    with _connect() as conn:
-        rows = conn.execute("SELECT book_id, no, vec FROM articles").fetchall()
-    ids = [(str(bid), int(no)) for bid, no, _blob in rows]
-    mat = None
-    if rows:
-        dims = {len(blob) // 4 for _bid, _no, blob in rows}
-        if len(dims) == 1:
-            mat = fastvec.from_blobs([blob for _bid, _no, blob in rows], dims.pop())
-    if mat is not None:
-        out: list[tuple[str, int]] = ids
-    else:
-        out = []
-        for bid, no, blob in rows:
-            vec = array("f")
-            vec.frombytes(blob)
-            norm = math.sqrt(sum(x * x for x in vec)) or 1.0
-            out.append((str(bid), int(no), vec, norm))
-    _CACHE.update(key=key, rows=out, mat=mat)
-    return _CACHE
 
 
 def search(query: str, *, k: int = 60) -> list[dict[str, Any]]:
