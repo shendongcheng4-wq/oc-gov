@@ -12148,17 +12148,17 @@ const DC_GOV_SAMPLE = {
     tip: "样例 · 版式是真实的，数字是示例；点「按台账生成通报」后，正文换成你手上这份台账的统计与明细。文号按发文登记簿填，系统不代编",
   },
   qingshi: {
-    org: "溧阳市教育局",
-    no: "溧教〔2026〕21 号",
+    org: "溧阳市人民政府",
+    no: "溧政〔2026〕21 号",
     title: "关于申请 3 所学校心理辅导室标准化改造经费的请示",
-    to: "溧阳市人民政府：",
+    to: "常州市人民政府：",
     paras: [
-      "根据《2026 年度溧阳市民生实事项目责任分解落实方案》，我局承担 3 所学校心理辅导室标准化改造任务，需提档升级接待室、个辅室、团辅室等功能区域。目前 3 所学校已全部完成改造并投用，现就改造经费事项请示如下：",
+      "根据《2026 年度溧阳市民生实事项目责任分解落实方案》，我市承担 3 所学校心理辅导室标准化改造任务，需提档升级接待室、个辅室、团辅室等功能区域。目前 3 所学校已全部完成改造并投用，现就改造经费事项请示如下：",
       "<b>一、资金用途。</b>用于 3 所学校心理辅导室功能区域改造、设备购置及验收检测，专款专用，单独建账。",
       "<b>二、实施情况。</b>燕湖小学「湖心屿」心理辅导室已建成投用，其余 2 所同步完成，11 月 25 日市人大常委会视察已现场核验。",
     ],
     tail: "妥否，请批示。",
-    cc: "抄送：市财政局。",
+    cc: "",
     tip: "样例 · 文号为样例；事由取自 2026 年度民生实事第 2 类「全溧优学工程」。填好事由和事项、勾上要引的台账或指标，点「装配文稿」",
   },
   tongzhi: {
@@ -12183,18 +12183,28 @@ function dcGovSampleDate() {
 
 function dcRenderGovSample() {
   const s = DC_GOV_SAMPLE[DC.ws.kind] || DC_GOV_SAMPLE.bulletin;
+  // 版头用表单里的值；表单没填就用样例自带的默认（与后端 KINDS 的默认一致）。
+  // 以前这里写死样例的 org/to：左侧占位是「市政府 → 常州市政府」，右侧却是
+  // 「教育局 → 市政府」，同一屏两套主送/发文机关，看着像串了文。
+  const isBulletin = DC.ws.kind === "bulletin";
+  const form = isBulletin
+    ? { org: DC.bulletin.issuer, to: DC.bulletin.addressee, no: DC.bulletin.no }
+    : DC.ws;
+  const org = (form.org || "").trim() || s.org;
+  const to = (form.to || "").trim() || s.to;
+  const no = (form.no || "").trim() || s.no;
   const p = $("#dcPaper");
   p.className = "doc-paper gov";
   p.innerHTML = `
     <div class="gov-demo">${esc(s.tip)}</div>
-    <div class="gov-org">${esc(s.org)}</div>
-    <div class="gov-no">${esc(s.no)}</div>
+    <div class="gov-org">${esc(org)}</div>
+    <div class="gov-no">${esc(no)}</div>
     <div class="gov-line"></div>
     <h1 class="gov-title">${esc(s.title)}</h1>
-    <p class="gov-p gov-to">${esc(s.to)}</p>
+    <p class="gov-p gov-to">${esc(to)}</p>
     ${s.paras.map((x) => `<p class="gov-p">${x}</p>`).join("")}
     ${s.tail ? `<p class="gov-p">${esc(s.tail)}</p>` : ""}
-    <div class="gov-sign">${esc(s.org)}<br>${dcGovSampleDate()}</div>
+    <div class="gov-sign">${esc(org)}<br>${dcGovSampleDate()}</div>
     ${s.cc ? `<p class="gov-cc">${esc(s.cc)}</p>` : ""}`;
   $("#dcWrap").scrollTop = 0;
 }
