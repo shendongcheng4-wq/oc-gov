@@ -1027,12 +1027,15 @@ def _kb_pair_index() -> dict[str, dict[str, Any]]:
                     "kb_name": d.get("kb_name") or "",
                 }
             )
+    # 库名一次性取齐：91 部法规逐部 get_base()，每次都要把 rag.json 读一遍
+    # （实测 92 次读、65 ms）。同文件 _experts_payload 早就是这么写的。
+    bases = {str(b.get("id") or ""): b for b in rag_mod.list_bases()}
     for b in law_mod.list_books():
         url = str(b.get("source_url") or "").strip()
         if url:
             # 法规全文已经按参谋域分散进各域库，库名不能再写死「法律法规」；
             # 取书自己记的 kb_id 反查库名，查不到（书没挂全文）就叫「法条」。
-            book_base = rag_mod.get_base(str(b.get("kb_id") or "")) or {}
+            book_base = bases.get(str(b.get("kb_id") or "")) or {}
             by_url.setdefault(url, []).append(
                 {
                     "id": b["id"],

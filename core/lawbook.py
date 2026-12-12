@@ -233,14 +233,40 @@ def parse(text: str) -> dict[str, Any]:
 
 # ── 存储 ──────────────────────────────────────────────────────────────────
 
+# law.json 有 7 MB 上下：一次知识库问句要按命中取 6 次书，每次取都要把整份
+# 解析一遍，加上 search 自己那两次 —— 实测单次解析 24 ms，光解析就上百毫秒。
+# 按 (mtime, size) 缓存整份解析结果；写路径（delete / repoint / 导入）改完文件
+# mtime 就变，下一次调用自然重读，不需要谁记得来清缓存。
+_STATE: dict[str, Any] = {"key": None, "doc": None}
+
+
+def _state_key() -> tuple[int, int] | None:
+    try:
+        st = store.path_of(FILE).stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _drop_state_cache() -> None:
+    """写完之后主动作废：Windows 上 mtime 粒度粗，同一毫秒内改两次可能撞同一把钥匙。"""
+    _STATE["key"] = None
+    _STATE["doc"] = None
+
 
 def _state() -> dict[str, Any]:
+    key = _state_key()
+    if key is not None and _STATE["key"] == key and isinstance(_STATE["doc"], dict):
+        return _STATE["doc"]
     raw = store.read(FILE)
     if not isinstance(raw, dict) or not isinstance(raw.get("books"), list):
         raw = {"version": 1, "books": []}
         store.write(FILE, raw)
     raw.setdefault("version", 1)
     raw.setdefault("books", [])
+    # 刚补写过空库的话，key 要按写完之后的状态重取，否则下一次调用还会白解析一遍
+    _STATE["key"] = _state_key()
+    _STATE["doc"] = raw
     return raw
 
 
@@ -398,6 +424,7 @@ def add_book(
         return state
 
     store.update(FILE, _do, {"version": 1, "books": []})
+    _drop_state_cache()
     return {k: v for k, v in book.items() if k not in ("articles", "preamble", "chapters")} | {
         "chapter_count": len(book["chapters"]),
         "article_count": len(book["articles"]),
@@ -417,6 +444,7 @@ def delete_book(book_id: str) -> bool:
         return False
     state["books"] = keep
     store.write(FILE, state)
+    _drop_state_cache()
     return True
 
 
@@ -435,6 +463,7 @@ def repoint(book_id: str, kb_id: str, doc_id: str) -> dict[str, Any] | None:
         book["kb_id"] = str(kb_id or "")
         book["doc_id"] = str(doc_id or "")
         store.write(FILE, state)
+        _drop_state_cache()
         return {k: v for k, v in book.items() if k not in ("articles", "preamble", "chapters")}
     return None
 

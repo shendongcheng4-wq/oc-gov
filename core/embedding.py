@@ -155,15 +155,24 @@ def _embed_model() -> Any | None:
     return _EMBED
 
 
-def embed(texts: list[str]) -> list[list[float]] | None:
-    """把一串文本变成向量。不可用返回 None。"""
+def embed(texts: list[str], *, batch_size: int | None = None) -> list[list[float]] | None:
+    """把一串文本变成向量。不可用返回 None。
+
+    `batch_size` 给调用方按场景挑批大小：fastembed 默认按 256 条一批，
+    在短中文上反而比逐条慢（实测 45 条 58 字：默认 2.6 s，逐条 0.76 s）——
+    批大时 padding 和线程争抢盖过了并行收益。**只给交互式检索传小批**，
+    批量入库（法规导入、文档重建索引）继续用默认值，那里批大好。
+    """
     if not texts:
         return []
     model = _embed_model()
     if model is None:
         return None
     try:
-        vecs = list(model.embed(texts))
+        if batch_size:
+            vecs = list(model.embed(texts, batch_size=batch_size))
+        else:
+            vecs = list(model.embed(texts))
         return [list(v) for v in vecs]
     except Exception:  # noqa: BLE001
         return None

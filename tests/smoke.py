@@ -3259,6 +3259,43 @@ def test_knowledge() -> None:
         kb.embedding.embedding_available = orig_avail  # type: ignore[assignment]
     check("灰度区以下一律不召回（字面再强也不行）", not g_low, str([h["id"] for h in g_low]))
 
+    # 文档向量缓存：同一份语料连查两次，第二次不该再把每条正文过一遍模型。
+    # 这条钉的是「知识库检索 3.5 秒」的根因——不缓存时每次请求都要全量编码。
+    # 没有装 fastembed 的机器上向量这条路本来就不走，跳过。
+    if kb.embedding.embedding_available():
+        import embedding as emb_mod
+
+        seen: list[tuple[int, int | None]] = []
+        orig_embed = emb_mod.embed
+
+        def counting(texts, *, batch_size=None):
+            seen.append((len(texts), batch_size))
+            return orig_embed(texts, batch_size=batch_size)
+
+        emb_mod.embed = counting  # type: ignore[assignment]
+        try:
+            kb._VEC_CACHE.clear()
+            vec_entries = kb.index(mayor)
+            kb._vector_scores("停车", vec_entries)
+            first = list(seen)
+            seen.clear()
+            again = kb._vector_scores("停车", vec_entries)
+            second = list(seen)
+        finally:
+            emb_mod.embed = orig_embed  # type: ignore[assignment]
+        check(
+            "向量缓存：首次把语料整体编码一遍",
+            bool(first) and first[0] == (1, None) and sum(n for n, _ in first) >= len(vec_entries),
+            str(first[:3]),
+        )
+        check(
+            "向量缓存：正文按小批编码（batch_size=1）",
+            any(b == 1 for n, b in first if n > 1),
+            str(first[:3]),
+        )
+        check("向量缓存：第二次只编码问句", second == [(1, None)], str(second))
+        check("向量缓存：命中缓存后结果仍算得出来", bool(again), str(len(again or {})))
+
     # 身份收窄：住建局那件只在市长眼里，局长看不到
     ids_bureau = {e["id"] for e in kb.index(bureau) if e["kind"] == "oversight"}
     check("知识库按身份收窄", b["item_id"] not in ids_bureau, f"局长索引里有 {b['item_id']}")
@@ -6112,6 +6149,10 @@ def test_lawbook() -> None:
     hits = lawbook.search("申请公开多久能答复", limit=3)
     check("问时限命中对的那一条", bool(hits) and hits[0]["no"] == 4,
           str([(h["no"], h["score"]) for h in hits]))
+    # law.json 有 7 MB：每次检索都重解析一遍，是「问一句卡一秒」的主要来源之一。
+    # 只钉「同一份文件连读两次拿到同一份」，不钉耗时（机器差异太大）。
+    st1, st2 = lawbook._state(), lawbook._state()
+    check("法条库解析结果按文件缓存", st1 is st2 and isinstance(st2.get("books"), list), "")
     check("引用格式是《书名》第X条", bool(hits) and hits[0]["cite"] == "《测试条例》第四条",
           str(hits[0]["cite"] if hits else ""))
     check("命中带章名", bool(hits) and hits[0]["chapter_title"] == "公开", "")
@@ -6198,6 +6239,13 @@ def test_lawbook() -> None:
     check("统计口径一致", stats["books"] >= 1 and stats["articles"] >= 4, str(stats))
     check("删除法规", lawbook.delete_book(book["id"]) is True, "")
     check("删除后书单里没有了", all(b["id"] != book["id"] for b in lawbook.list_books()), "")
+    # 写路径必须把缓存作废：worker 是长驻进程，缓存不失效的话删完还能搜到
+    after_delete = lawbook._state()
+    check(
+        "删完法规缓存跟着失效",
+        after_delete is not st2 and all(b["id"] != book["id"] for b in after_delete["books"]),
+        "",
+    )
 
     # 采集器（tools/gov_crawl.py）的解析：两站两种列表模板、三种正文模板，
     # 以及解读页上的「相关文件」。这里喂固定样本，不联网 —— 样式改了要能
