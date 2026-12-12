@@ -685,6 +685,19 @@ def _match_policy(method: str, path: str) -> tuple[bool, str | None]:
     return False, None
 
 
+# 未登录能访问的 API：登录入口 + 公开数据。其余一律 401，见 Handler._locked_down。
+# 宁可多拦一个，也不默认放行 —— 这份名单和 WRITE_POLICY 是同一个原则：
+# 忘登记的接口得到「要登录」。
+_LOCKED_ANON: tuple[str, ...] = (
+    "/api/auth/",      # 登录、登出、whoami
+    "/api/health",
+    "/api/people",     # 登录框要列可选身份
+    "/api/overview",   # 公开的指标与罗盘
+    "/api/focus",
+    "/api/metric/",
+)
+
+
 def _att_meta(a: dict) -> dict:
     """落库用的材料清单项。
 
@@ -1426,30 +1439,18 @@ class Handler(BaseHTTPRequestHandler):
         return data if isinstance(data, dict) else {}
 
     def _person(self, body: dict | None = None) -> str:
-        """当前身份：session（可信）> 请求头/请求体/查询串（演示）> 默认。
+        """当前身份：有 session 用 session，没有就是访客。
 
-        第三批的身份统一：有有效 session 就用 session 里的身份 —— 这是后端签发、
-        前端改不了的。没有 session 才回落到旧的 X-Person-Id 头（演示身份，谁都能
-        声称），保持「打开就能看」的体验。这样登录后，工作台/日程/通知/知识库/材料
-        这些读口的身份就统一到不可伪造的 session 上，读收窄全面生效；未登录的
-        纯演示浏览不受影响。
-
-        写操作不走这里（走 _require → _session_scope），这里是读口的身份来源。
+        有有效 session 就用 session 里的身份 —— 这是后端签发、前端改不了的。
+        没有 session 一律 `people.VISITOR_ID`：**不认 `X-Person-Id` 头/请求体/
+        查询串**。那个头谁都能写，认它就等于「匿名即市长」——能读市长的会话、
+        全部督办台账与指示原文。个人数据只从 session 来。
         """
         s = self._session_scope()
         if s is not None:
             pid = str(s.get("person") or "")
             return people.resolve(pid)
-        pid = str(self.headers.get("X-Person-Id") or "").strip()
-        if not pid and isinstance(body, dict):
-            pid = str(body.get("person") or "").strip()
-        if not pid:
-            try:
-                q = parse_qs(urlparse(self.path).query)
-                pid = str((q.get("person") or [""])[0]).strip()
-            except Exception:
-                pid = ""
-        return people.resolve(pid)
+        return people.VISITOR_ID
 
     def _session_scope(self) -> dict | None:
         """从请求里读 session，返回授权用的 scope（含 person/role/units）。
@@ -1484,6 +1485,20 @@ class Handler(BaseHTTPRequestHandler):
             return None, False, "未登录：请先在右上角登录身份。"
         allowed, reason = authz.can(scope, action, resource)
         return scope, allowed, reason
+
+    def _locked_down(self, path: str) -> bool:
+        """未登录时，这个请求是否该直接 401。
+
+        未登录只留登录入口与公开数据，其余一概拒绝。前端 boot 未登录会停在
+        登录页，正常走不到这里；这一层防的是绕过页面直接调接口的人。
+        默认拒绝，白名单写死 —— 新接口忘了登记得到的是「要登录」，不是
+        「匿名可读」。
+        """
+        if self._session_scope() is not None:
+            return False
+        if not path.startswith("/api/"):
+            return False
+        return not any(path == p or path.startswith(p) for p in _LOCKED_ANON)
 
     def _gate_write(self, method: str) -> dict | None:
         """写接口总闸门。返回 None = 放行；返回 dict = 调用方直接 403 回出去。
@@ -1583,7 +1598,13 @@ class Handler(BaseHTTPRequestHandler):
         关注仍然走 /api/workspace/watch。
         """
         scope = self._session_scope()
-        pid = self._person(body)
+        # 目标身份来自 body.person：这是「替某个身份改出厂默认」的配置动作，
+        # 不是身份冒充 —— 调用者已经过了 WATCH_DEFAULTS（市领导）的闸门。
+        # 不传就改自己的。不能再从 _person(body) 取目标：那个函数现在只认
+        # session，会把「改局长默认」悄悄改成「改市长默认」。
+        target = str(body.get("person") or "").strip()
+        target_person = people.find(target) if target else None
+        pid = target_person["id"] if target_person else self._person()
         if scope is not None:
             allowed, why = authz.can(scope, authz.WATCH_DEFAULTS)
             if not allowed:
@@ -1644,18 +1665,16 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(result)
 
     def _read_scope(self) -> tuple[str | None, set[str] | None]:
-        """读收窄用的 (pid, scope)。和写操作不同，读是「有身份就收窄、没身份保持现状」。
+        """读收窄用的 (pid, scope)。
 
         - 有有效 session：返回 (person_id, scope)。scope 是责任单位集合；
           市领导（is_citywide）返回 None = 全量，局长/分管领导返回 set(units)。
-        - 没有 session：返回 (None, None) = 不收窄，保持演示全量现状。
-
-        这样第一批「写口子必须 session」落地后，读这一批是渐进式：登录了的人
-        只能看到分管范围的账，没登录的（纯演示浏览）仍能看到全量，不打断现有体验。
+        - 没有 session：返回 (访客, 空集合)。空集合不是「全量」，是「一条都不
+          匹配」—— 匿名读不到任何督办事项。方向必须是「默认最小」。
         """
         scope = self._session_scope()
         if scope is None:
-            return None, None
+            return people.VISITOR_ID, set()
         if scope.get("is_citywide"):
             return scope.get("person"), None
         units = set(scope.get("units") or ())
@@ -1664,18 +1683,17 @@ class Handler(BaseHTTPRequestHandler):
     def _directive_scope(self) -> dict[str, object]:
         """指示可见性的输入。
 
-        有 session → 用 session 里的角色与分管单位（可信）；没有 → 按演示全量，
-        和台账/会议读口同口径。指示原文比台账更敏感，所以登录后是**收窄**的：
-        局长只看得见动到本单位的令，看不见市长所有口头交办。
+        有 session → 用 session 里的角色与分管单位（可信）；没有 → 访客：
+        角色最窄、分管单位为空、非全市，指示一条都不可见。
         """
         scope = self._session_scope()
         if scope is not None:
             return scope
         return {
-            "person": self._person(),
-            "role": directory.ROLE_LEADER,
+            "person": people.VISITOR_ID,
+            "role": directory.ROLE_BUREAU,
             "units": (),
-            "is_citywide": True,
+            "is_citywide": False,
         }
 
     def _serve_file(self, path: Path, content_type: str) -> None:
@@ -1850,6 +1868,11 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
+        if self._locked_down(path):
+            return self._json(
+                {"ok": False, "error": "请先登录后再使用。", "need_login": True}, 401
+            )
+
         try:
             if path == "/api/health":
                 return self._json(
@@ -1914,7 +1937,6 @@ class Handler(BaseHTTPRequestHandler):
                         ],
                         "current": people.resolve(self._person()),
                         "max_watch": people.MAX_WATCH,
-                        "demo": True,
                     }
                 )
 
@@ -2419,6 +2441,10 @@ class Handler(BaseHTTPRequestHandler):
     # ---------------- POST ----------------
     def do_POST(self) -> None:
         path = urlparse(self.path).path
+        if self._locked_down(path):
+            return self._json(
+                {"ok": False, "error": "请先登录后再使用。", "need_login": True}, 401
+            )
         # 上传是 base64 包在 JSON 里的，9MB 的文件会变成 12MB 请求体 —— 按普通
         # JSON 的 4MB 卡会把「单文件不超过 9MB」这句承诺自己吃掉：3MB 以上的
         # 文件一律 413，而界面还写着 9MB。
@@ -3175,6 +3201,10 @@ class Handler(BaseHTTPRequestHandler):
     # ---------------- DELETE ----------------
     def do_DELETE(self) -> None:
         path = urlparse(self.path).path
+        if self._locked_down(path):
+            return self._json(
+                {"ok": False, "error": "请先登录后再使用。", "need_login": True}, 401
+            )
         denied = self._gate_write("DELETE")
         if denied is not None:
             return self._json(denied, 403)
@@ -3235,6 +3265,10 @@ class Handler(BaseHTTPRequestHandler):
     # ---------------- PATCH ----------------
     def do_PATCH(self) -> None:
         path = urlparse(self.path).path
+        if self._locked_down(path):
+            return self._json(
+                {"ok": False, "error": "请先登录后再使用。", "need_login": True}, 401
+            )
         body = self._body()
         denied = self._gate_write("PATCH")
         if denied is not None:
@@ -3588,7 +3622,9 @@ class Handler(BaseHTTPRequestHandler):
         id 就写在事件 JSON 里，而台账匿名可读，拿到 id 就能直接拉原件。
         """
         _pid, scope = self._read_scope()
-        if _pid is None:
+        # 原件一律要登录：演示模式也不开口子（只看 scope 会在锁死模式下
+        # 变成 404，语义不对——用户该看到的是「请先登录」）。
+        if self._session_scope() is None:
             return self._json(
                 {"ok": False, "error": "佐证原件需要登录后才能下载。", "need_login": True},
                 401,

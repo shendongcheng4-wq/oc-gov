@@ -31,6 +31,10 @@ jobs:
       # 项目零第三方依赖，故意不装任何 pip 包：一旦有人偷偷加了依赖，
       # 这里会立刻失败，比 README 里写「无需依赖」更可信。
       - name: 起服务（后台监听 8090）
+        env:
+          # 未登录读不到任何个人/办公数据，冒烟用例要先登录再读。
+          # 服务端与测试进程用同一个口令（CI 里是临时值，不落任何真实配置）。
+          OCGOV_PASSWORD: smoke-test-pass
         run: |
           python -X utf8 app/main.py 8090 > /tmp/server.log 2>&1 &
           for i in $(seq 1 30); do
@@ -48,6 +52,7 @@ jobs:
       - name: 冒烟测试（含 HTTP 用例）
         env:
           OCGOV_PORT: '8090'
+          OCGOV_PASSWORD: smoke-test-pass
         run: |
           set -o pipefail
           python -X utf8 tests/smoke.py 2>&1 | tee /tmp/smoke.log

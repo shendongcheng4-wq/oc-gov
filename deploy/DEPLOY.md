@@ -55,6 +55,7 @@ sudo bash deploy/linux/install.sh
 4. 建 `.venv`，装 `pypdfium2`（PDF 解析，装不上只警告、不中断）；
 5. 把 `seed/` 里的知识库（法规库 + 制度库 + 向量索引，约 3 MB）铺进 `data/`；
 6. 生成 `config/local.env`（`OCGOV_HOST=127.0.0.1`、`OCGOV_PORT=8090`）；
+   未登录一律停在登录页（匿名只剩公开指标），首次启动的口令从 journal 里取；
 7. 注册 `oc-gov.service`、开机自启、启动，等 `/api/health` 返回 200；
 8. 从 journal 里把首次登录口令打出来。
 

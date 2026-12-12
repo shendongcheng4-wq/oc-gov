@@ -179,6 +179,19 @@ def _unit_account(pid: str, unit: str, avatar: str, short: str) -> dict[str, Any
 
 PEOPLE: tuple[dict[str, Any], ...] = DEMO_PEOPLE + tuple(_unit_account(*row) for row in UNIT_ACCOUNTS)
 
+# 未登录且没开演示模式时的身份。**不列进 PEOPLE**：它不是可以选来登录的账号，
+# 只是「一个什么都看不到的人」。角色由 directory.role_of 兜底成最窄的委办局，
+# 分管单位为空 —— 读口据此收窄到空集合，写口本来就要求 session。
+VISITOR_ID = "visitor"
+VISITOR: dict[str, Any] = {
+    "id": VISITOR_ID,
+    "name": "访客",
+    "post": "未登录访客",
+    "scope": "只读",
+    "units": [],
+    "avatar": "访",
+}
+
 # 四个身份的关注范围刻意不同：市长看总量，常务看投资工业，局长看空气与投诉，
 # 秘书看「这几天要盯的进度与办结」。
 #
@@ -217,6 +230,8 @@ def all_people() -> list[dict[str, Any]]:
 
 
 def find(pid: str | None) -> dict[str, str] | None:
+    if pid == VISITOR_ID:
+        return dict(VISITOR)
     for p in PEOPLE:
         if p["id"] == pid:
             return dict(p)
@@ -224,7 +239,13 @@ def find(pid: str | None) -> dict[str, str] | None:
 
 
 def resolve(pid: str | None) -> str:
-    """未知身份一律回落到市长，不让一个过期的 localStorage 把接口打成 500。"""
+    """未知身份一律回落到市长，不让一个过期的 localStorage 把接口打成 500。
+
+    例外是访客：它不是「认不出的身份」，是「没身份」的显式表示，必须原样保留 ——
+    回落成市长就等于把这次收口又打开了。
+    """
+    if pid == VISITOR_ID:
+        return VISITOR_ID
     return pid if find(pid) else DEFAULT_PERSON
 
 
@@ -616,6 +637,7 @@ def meta(pid: str | None) -> dict[str, Any]:
         "max_follow": MAX_FOLLOW,
         "layout": layout_of(key),
         "blocks": [{"id": i, "name": n} for i, n in BLOCKS],
-        # 说清这不是登录态：页面右上角据此显示「演示身份」
+        # 身份是内置演示名录里的人，不是登录态；材料/日程/提醒回包会原样带出去，
+        # 前端据此区分「这是演示身份」与「这是登录用户」。
         "demo": True,
     }

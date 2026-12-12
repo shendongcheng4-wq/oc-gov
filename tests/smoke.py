@@ -568,14 +568,25 @@ def test_people() -> None:
     """
     print("[7] 演示身份与个人关注")
 
+    import directory
     import people
 
     ids = [p["id"] for p in people.all_people()]
     check("四个演示身份仍在", {"mayor", "vmayor", "bureau", "secretary"} <= set(ids), str(ids)[:90])
+    # 访客：未登录时的身份。它不是可登录账号，角色必须是最窄的，
+    # 否则「匿名读全市」只是换了个名字又回来了。
+    check("访客不在可登录身份里", people.VISITOR_ID not in ids, people.VISITOR_ID)
+    vscope = directory.person_scope(people.VISITOR_ID)
+    check(
+        "访客：最窄角色、无分管单位、非全市",
+        vscope["role"] == directory.ROLE_BUREAU
+        and tuple(vscope["units"]) == ()
+        and vscope["is_citywide"] is False,
+        str(vscope),
+    )
+    check("访客关注列表为空", people.watch_of(people.VISITOR_ID) == [], str(people.watch_of(people.VISITOR_ID)))
     # 单位账号：台账里的 assignee 只是字符串，没有账号就没人收得到催办、没人签收。
     # 这条守的是「每个单位都能被投递」，漏一个就等于那个单位永远收不到消息。
-    import directory
-
     missing = [u for u in directory.UNITS if not directory.accounts_of_unit(u)]
     check("每个单位都有账号", not missing, str(missing))
     bad = [
@@ -7013,18 +7024,74 @@ def test_http(port: int | None = None) -> None:
     print(f"[15] HTTP 接口（127.0.0.1:{port}，未启动则跳过）")
     base = f"http://127.0.0.1:{port}"
 
-    def get(path: str):
-        with urllib.request.urlopen(base + path, timeout=10) as r:
-            return json.loads(r.read().decode("utf-8"))
+    pw = os.environ.get("OCGOV_PASSWORD", "").strip()
+    _SIDS: dict[str, str] = {}
+
+    def login(person: str) -> str:
+        """按身份登录一次，缓存 sid。测试里所有「按身份看数据」都走 session。"""
+        if person in _SIDS:
+            return _SIDS[person]
+        sid = ""
+        try:
+            req = urllib.request.Request(
+                base + "/api/auth/login",
+                data=json.dumps({"person": person, "password": pw}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=10) as r:
+                sid = ((json.loads(r.read().decode("utf-8")).get("session") or {}).get("sid")) or ""
+        except (urllib.error.HTTPError, urllib.error.URLError):
+            sid = ""
+        _SIDS[person] = sid
+        return sid
+
+    def auth_headers(person: str | None = None) -> dict[str, str]:
+        sid = login(person or "mayor")
+        return {"Authorization": f"Bearer {sid}"} if sid else {}
+
+    def get(
+        path: str,
+        person: str | None = None,
+        anon: bool = False,
+        expect_error: bool = False,
+    ):
+        """默认以市长 session 读；person= 换身份，anon=True 才是真匿名。"""
+        hdrs = {} if anon else auth_headers(person)
+        req = urllib.request.Request(base + path, headers=hdrs)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if not expect_error:
+                raise
+            try:
+                body = json.loads(e.read().decode("utf-8") or "{}")
+            except (ValueError, UnicodeDecodeError):
+                body = {}
+            return {"_status": e.code, **body}
 
     try:
-        health = get("/api/health")
+        health = get("/api/health", anon=True)
     except (urllib.error.URLError, ConnectionError, OSError):
         print("  SKIP  服务未启动")
         return
 
     check("/api/health", health.get("ok") is True, str(health))
     check("健康检查报告模型状态", "planner" in health, str(health.keys()))
+    if not pw:
+        print("  SKIP  未设置 OCGOV_PASSWORD：未登录读不到数据，HTTP 用例需要可登录口令")
+        return
+    sid = login("mayor")
+    check("登录拿到 session", bool(sid), "OCGOV_PASSWORD 与服务端不一致？")
+    AUTH = {"Authorization": f"Bearer {sid}"}
+    who0 = get("/api/auth/whoami", anon=True)
+    check("未登录 whoami 是匿名的", who0.get("authed") is False, str(who0))
+    # 未登录的读口默认拒绝：会话与台账都要 401（「匿名即市长」收口后的硬约束）
+    anon_thr = get("/api/threads", anon=True, expect_error=True)
+    check("未登录读会话被拒", anon_thr.get("_status") == 401, str(anon_thr)[:80])
+    anon_ov = get("/api/oversight", anon=True, expect_error=True)
+    check("未登录读台账被拒", anon_ov.get("_status") == 401, str(anon_ov)[:80])
     crawl_st = get("/api/knowledge/crawl")
     check(
         "采集状态带项目内置调度",
@@ -7032,34 +7099,6 @@ def test_http(port: int | None = None) -> None:
         and float((crawl_st.get("auto") or {}).get("every_hours") or 0) > 0,
         str(crawl_st.get("auto")),
     )
-
-    # 权限层上线后写接口要凭 session，匿名调用一律 401/403。这里先登录一次
-    # （市长办身份，权限最宽），拿到 sid 后**只给需要授权的写接口**带上 ——
-    # 不做全局注入：session 的优先级高于 X-Person-Id/演示身份，一旦全局带上，
-    # 下面那些「换身份看不同数据」的用例就全被覆盖成市长视角了。
-    #
-    # 服务端没有内置口令（仓库公开，写死的默认口令等于没有口令），所以测试
-    # 不猜口令：只有设了 OCGOV_PASSWORD 才做登录态用例，否则退化成只验
-    # 「匿名写必须被拒」—— 那正是闸门本身该守的东西。
-    sid = ""
-    pw = os.environ.get("OCGOV_PASSWORD", "").strip()
-    if not pw:
-        print("  SKIP  未设置 OCGOV_PASSWORD：登录态写接口用例跳过（匿名拒绝仍会验证）")
-    else:
-        try:
-            login_req = urllib.request.Request(
-                base + "/api/auth/login",
-                data=json.dumps({"person": "mayor", "password": pw}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(login_req, timeout=10) as r:
-                sid = ((json.loads(r.read().decode("utf-8")).get("session") or {}).get("sid")) or ""
-            check("登录拿到 session", bool(sid), "OCGOV_PASSWORD 与服务端不一致？")
-        except urllib.error.HTTPError as e:
-            check("登录拿到 session", False, f"code={e.code}")
-
-    AUTH = {"Authorization": f"Bearer {sid}"} if sid else {}
 
     ov = get("/api/overview")
     check("/api/overview", ov.get("ok") is True and len(ov.get("kpis") or []) == 4, "")
@@ -7088,7 +7127,7 @@ def test_http(port: int | None = None) -> None:
     lim = get("/api/workspace/watch-limits")
     check("警戒线接口可用", lim.get("ok") is True and isinstance(lim.get("limits"), dict), str(lim)[:70])
 
-    wsv = get("/api/workspace?person=vmayor")
+    wsv = get("/api/workspace", person="vmayor")
     check(
         "换身份换一组关注",
         [c["code"] for c in wsv["watch"]] != [c["code"] for c in ws["watch"]],
@@ -7108,8 +7147,7 @@ def test_http(port: int | None = None) -> None:
             "/api/people 含演示身份与单位账号",
             ids == expect
             and "secretary" in ids
-            and all(u in ids for u in ("u-zhujian", "u-market", "u-edu", "u-gov"))
-            and ppl.get("demo") is True,
+            and all(u in ids for u in ("u-zhujian", "u-market", "u-edu", "u-gov")),
             str(ids)[:120],
         )
     except urllib.error.HTTPError as e:
@@ -7184,7 +7222,7 @@ def test_http(port: int | None = None) -> None:
         req = urllib.request.Request(
             base + "/api/saved",
             data=json.dumps({"thread_id": "th_nope", "message_id": "m_nope"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={**AUTH, "Content-Type": "application/json"},
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=10) as r:
@@ -7212,7 +7250,7 @@ def test_http(port: int | None = None) -> None:
         # 打码检查只看真实配置字段：template 里那个 key=… 是给人填的占位符
         check("不返回完整推送地址", "key=" not in ((ch.get("webhook") or {}).get("target") or ""), str((ch.get("webhook") or {}).get("target")))
 
-        ntb = get("/api/notify?person=bureau")
+        ntb = get("/api/notify", person="bureau")
         check("换身份换提醒范围", (ntb.get("basis") or "") != (nt.get("basis") or ""), f"{nt.get('basis')} / {ntb.get('basis')}")
 
         # 用「全部标已读」而不是「标一条、断言减一」：后者第二次跑就不成立
@@ -7230,7 +7268,7 @@ def test_http(port: int | None = None) -> None:
             req = urllib.request.Request(
                 base + "/api/notify/read",
                 data=json.dumps({"all": True}).encode("utf-8"),
-                headers={"Content-Type": "application/json", "X-Person-Id": "bureau"},
+                headers={**auth_headers("bureau"), "Content-Type": "application/json"},
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=10) as r:
@@ -7239,7 +7277,7 @@ def test_http(port: int | None = None) -> None:
             check("全部已读不改提醒条数", rd.get("total") == ntb.get("total"), f"{ntb.get('total')} -> {rd.get('total')}")
         if ws_before is not None:
             ws_file.write_bytes(ws_before)
-            again = get("/api/notify?person=bureau")
+            again = get("/api/notify", person="bureau")
             check("已读状态跑完还原", again.get("unread") == ntb.get("unread"),
                   f"{ntb.get('unread')} -> {again.get('unread')}")
 
@@ -7261,7 +7299,7 @@ def test_http(port: int | None = None) -> None:
                 body = json.loads(e.read().decode("utf-8"))
             except Exception:  # noqa: BLE001
                 pass
-            check("未登录不能触发群发", e.code == 403 and body.get("code") == "write_denied",
+            check("未登录不能触发群发", e.code == 401 and body.get("need_login") is True,
                   f"{e.code} {str(body)[:70]}")
 
         if not sid:
@@ -7299,7 +7337,7 @@ def test_http(port: int | None = None) -> None:
             req = urllib.request.Request(
                 base + "/api/ask",
                 data=json.dumps({"question": "下周三下午三点约个会，议题是接口冒烟，住建局参加"}).encode("utf-8"),
-                headers={"Content-Type": "application/json", "X-Person-Id": "mayor"},
+                headers={**AUTH, "Content-Type": "application/json"},
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=90) as r:
@@ -7402,7 +7440,7 @@ def test_http(port: int | None = None) -> None:
     req = urllib.request.Request(
         base + "/api/threads",
         data=b"{}",
-        headers={"Content-Type": "application/json"},
+        headers={**AUTH, "Content-Type": "application/json"},
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=10) as r:
@@ -7411,7 +7449,7 @@ def test_http(port: int | None = None) -> None:
     check("POST /api/threads 建会话", bool(tid), str(created)[:120])
     if tid:
         check("新建会话可读回", (get(f"/api/threads/{tid}").get("thread") or {}).get("id") == tid, "")
-        dreq = urllib.request.Request(f"{base}/api/threads/{tid}", method="DELETE")
+        dreq = urllib.request.Request(f"{base}/api/threads/{tid}", headers=AUTH, method="DELETE")
         with urllib.request.urlopen(dreq, timeout=10) as r:
             deleted = json.loads(r.read().decode("utf-8"))
         check("DELETE /api/threads 删除", deleted.get("ok") is True, str(deleted))
@@ -7428,7 +7466,7 @@ def test_http(port: int | None = None) -> None:
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         hdrs = {"Content-Type": "application/json"}
         if person:
-            hdrs["X-Person-Id"] = person
+            hdrs.update(auth_headers(person))
         r = urllib.request.Request(base + path, data=data, headers=hdrs, method=method)
         try:
             with urllib.request.urlopen(r, timeout=10) as resp:
@@ -7505,7 +7543,7 @@ def test_http(port: int | None = None) -> None:
     # 带 Last-Event-ID 走标准头这条路：过期轮次也应干净 404，而不是解析炸成 500。
     req2 = urllib.request.Request(
         base + "/api/ask/turn/deadbeef?after=abc",
-        headers={"Last-Event-ID": "deadbeef-7", "X-Person-Id": "mayor"},
+        headers={"Last-Event-ID": "deadbeef-7", **AUTH},
     )
     try:
         with urllib.request.urlopen(req2, timeout=10) as r:
@@ -7532,7 +7570,7 @@ def test_http(port: int | None = None) -> None:
         f"{sched.get('summary')} vs {len(rows)}",
     )
 
-    sched_b = get("/api/schedule?days=14&person=bureau")
+    sched_b = get("/api/schedule?days=14", person="bureau")
     check(
         "日程按身份收窄",
         (sched_b.get("summary") or {}).get("total", 999) <= (sched.get("summary") or {}).get("total", 0),
@@ -7543,7 +7581,7 @@ def test_http(port: int | None = None) -> None:
     req = urllib.request.Request(
         base + "/api/schedule/brief",
         data=json.dumps({"days": 14, "use_model": False}).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={**AUTH, "Content-Type": "application/json"},
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=10) as r:
@@ -7564,8 +7602,8 @@ def test_http(port: int | None = None) -> None:
 
     req = urllib.request.Request(
         base + "/api/briefdoc",
-        data=json.dumps({"kind": "bulletin", "use_model": False, "person": "bureau"}).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        data=json.dumps({"kind": "bulletin", "use_model": False}).encode("utf-8"),
+        headers={**auth_headers("bureau"), "Content-Type": "application/json"},
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=15) as r:
@@ -7918,8 +7956,8 @@ def test_http(port: int | None = None) -> None:
     # 时这里会 500（json 编码不了），所以这条同时守着那个类型。
     req = urllib.request.Request(
         base + "/api/ask",
-        data=json.dumps({"question": "冒烟测试临时会议定了什么", "person": "mayor"}).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        data=json.dumps({"question": "冒烟测试临时会议定了什么"}).encode("utf-8"),
+        headers={**AUTH, "Content-Type": "application/json"},
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=90) as r:
@@ -8077,13 +8115,17 @@ def test_http(port: int | None = None) -> None:
                     code, raw = e.code, e.read().decode("utf-8")
                 check("协办签收被接口拒绝", code == 403, f"{code} {raw[:80]}")
 
-    def post(path: str, payload: dict, auth: bool = False):
-        # auth=True 用于走了权限闸门的接口（督办流转/催办）。不默认全带：
-        # session 的身份优先于请求体里的 person，会盖掉本段按身份写的用例。
+    def post(path: str, payload: dict, auth: bool = False, person: str | None = None):
+        # auth=True 用市长 session；person= 换成那个身份的 session（个人关注等）。
+        hdrs = {"Content-Type": "application/json"}
+        if person:
+            hdrs.update(auth_headers(person))
+        elif auth:
+            hdrs.update(AUTH)
         req = urllib.request.Request(
             base + path,
             data=json.dumps(payload).encode("utf-8"),
-            headers={**AUTH, "Content-Type": "application/json"} if auth else {"Content-Type": "application/json"},
+            headers=hdrs,
             method="POST",
         )
         try:
@@ -8099,7 +8141,7 @@ def test_http(port: int | None = None) -> None:
     # ---- 写接口总闸门 ----
     # 1) 表外一律拒绝：这是「默认拒绝」机制本身，比逐个接口补 _require 可靠 ——
     #    以后新加写接口忘了登记，得到的是被拒，而不是裸奔。
-    code, d = post("/api/definitely-not-a-write-endpoint", {})
+    code, d = post("/api/definitely-not-a-write-endpoint", {}, auth=True)
     check("未登记的写接口一律 403",
           code == 403 and d.get("code") == "write_unregistered", f"{code} {str(d)[:70]}")
 
@@ -8113,8 +8155,8 @@ def test_http(port: int | None = None) -> None:
         ("/api/experts", {"experts": "not-a-list"}),                     # 本该 400
     ):
         code, d = post(path, payload)
-        check(f"匿名写 {path} 被拒",
-              code == 403 and d.get("code") == "write_denied", f"{code} {str(d)[:60]}")
+        check(f"匿名写 {path} 被拒（未登录先过总闸）",
+              code == 401 and d.get("need_login") is True, f"{code} {str(d)[:60]}")
 
     if sid:
         # 3) 同一条路径，市领导过闸门（停在 handler 的入参校验上，不写盘）。
@@ -8192,10 +8234,9 @@ def test_http(port: int | None = None) -> None:
         )
         check("匿名不能补挂历史凭证", code in (401, 403), f"{code} {str(d)[:60]}")
 
-        # 详情要告诉前端「当前这个人能不能补」：判定同时看角色和事项状态，
-        # 前端自己按角色猜，迟早出现「按钮亮着，点下去 403」。
-        anon = (get("/api/oversight/DB2026-0018").get("item") or {}).get("backfill") or {}
-        check("匿名时详情不给补挂按钮", anon.get("allowed") is False, str(anon)[:60])
+        # 详情接口未登录直接 401：连事项都读不到，更谈不上补挂按钮。
+        anon = get("/api/oversight/DB2026-0018", anon=True, expect_error=True)
+        check("未登录读不到事项详情", anon.get("_status") == 401, str(anon)[:60])
 
         def get_auth(path: str):
             with urllib.request.urlopen(
@@ -8365,21 +8406,21 @@ def test_http(port: int | None = None) -> None:
     # 关注列表走 HTTP 写一遍。这一步打的是**服务端的真实数据**，所以还原必须
     # 精确到"和测试前完全一样"：原来没有自定义覆盖的话，写回一份等于默认值的
     # 列表会留下一个覆盖，把以后对默认表的调整盖掉。此时改用 codes=null 删掉覆盖。
-    wsb = get("/api/workspace?person=bureau")
+    wsb = get("/api/workspace", person="bureau")
     orig = [c["code"] for c in wsb["watch"]]
     import people  # 默认表在 core/people，用来判断"测试前有没有自定义覆盖"
 
-    code, d = post("/api/workspace/watch", {"person": "bureau", "codes": orig[:2]})
+    code, d = post("/api/workspace/watch", {"codes": orig[:2]}, person="bureau")
     check("POST 关注列表", code == 200 and d.get("count") == min(2, len(orig)), f"{code} {str(d)[:70]}")
-    now = [c["code"] for c in get("/api/workspace?person=bureau")["watch"]]
+    now = [c["code"] for c in get("/api/workspace", person="bureau")["watch"]]
     check("写入后按人取到新列表", now == orig[:2], f"{now} vs {orig[:2]}")
 
-    code, d = post("/api/workspace/watch", {"person": "bureau", "codes": ["NO_SUCH_METRIC"]})
+    code, d = post("/api/workspace/watch", {"codes": ["NO_SUCH_METRIC"]}, person="bureau")
     check("未注册指标写入返回 400", code == 400 and "没有注册" in (d.get("error") or ""), f"{code} {str(d)[:70]}")
 
     at_default = orig == list(people.DEFAULT_WATCH["bureau"])
-    code, d = post("/api/workspace/watch", {"person": "bureau", "codes": None if at_default else orig})
-    back = [c["code"] for c in get("/api/workspace?person=bureau")["watch"]]
+    code, d = post("/api/workspace/watch", {"codes": None if at_default else orig}, person="bureau")
+    back = [c["code"] for c in get("/api/workspace", person="bureau")["watch"]]
     check("还原关注列表", code == 200 and back == orig, f"{code} {back} vs {orig}")
     if at_default:
         # 取消覆盖后必须落回默认表，而不是留一份写死的默认值
@@ -8388,7 +8429,7 @@ def test_http(port: int | None = None) -> None:
 
     # 出厂默认关注（每个身份"新看的人先看到哪几项"）。同样打真实数据，
     # 所以先记下原来那一份，跑完按原样还原 —— 包括"原来就没改过"这个状态。
-    wd0 = get("/api/workspace/watch-defaults?person=bureau")
+    wd0 = get("/api/workspace/watch-defaults", person="bureau")
     check("出厂默认能读", wd0.get("ok") is True and "codes" in wd0, str(wd0)[:70])
     if wd0.get("customized"):
         print("  SKIP  出厂默认已被改过（不验「等于内置表」这一条）")
@@ -8397,16 +8438,16 @@ def test_http(port: int | None = None) -> None:
               f"{wd0.get('codes')} vs {wd0.get('builtin')}")
 
     pick = (wd0.get("codes") or ["GDP_TOTAL"])[:2]
-    code, d = post("/api/workspace/watch-defaults", {"person": "bureau", "codes": pick})
+    code, d = post("/api/workspace/watch-defaults", {"person": "bureau", "codes": pick}, auth=True)
     check("改出厂默认", code == 200 and d.get("codes") == pick and d.get("customized") is True,
           f"{code} {str(d)[:70]}")
     # 「对新看的人生效」只能在 HTTP 上验：测试进程和被测服务用的是两个数据目录
     # （OCGOV_DATA 各一份），在本进程 import people 读的是另一个文件，断言必然对不上。
     # 挑一个没自己挑过关注的演示身份（vmayor），它读到的关注就等于出厂默认。
-    eff = get("/api/workspace?person=vmayor")
+    eff = get("/api/workspace", person="vmayor")
     vd0 = eff["person"]["watch_default"]
-    code_v, wd_v = post("/api/workspace/watch-defaults", {"person": "vmayor", "codes": pick})
-    eff2 = get("/api/workspace?person=vmayor")
+    code_v, wd_v = post("/api/workspace/watch-defaults", {"person": "vmayor", "codes": pick}, auth=True)
+    eff2 = get("/api/workspace", person="vmayor")
     if code_v == 200 and wd_v.get("ok") and eff["person"]["watch"] == vd0["codes"]:
         check("出厂默认对新看的人生效", eff2["person"]["watch"] == pick,
               f"{eff2['person']['watch']} vs {pick}")
@@ -8414,23 +8455,23 @@ def test_http(port: int | None = None) -> None:
         print("  SKIP  vmayor 已自己挑过关注（默认不覆盖个人选择）")
     # 还原 vmayor：原来配过就写回那一份，原来没配过就删掉覆盖
     if vd0.get("customized"):
-        post("/api/workspace/watch-defaults", {"person": "vmayor", "codes": vd0["codes"]})
+        post("/api/workspace/watch-defaults", {"person": "vmayor", "codes": vd0["codes"]}, auth=True)
     else:
-        post("/api/workspace/watch-defaults", {"person": "vmayor", "action": "reset"})
+        post("/api/workspace/watch-defaults", {"person": "vmayor", "action": "reset"}, auth=True)
 
-    code, d = post("/api/workspace/watch-defaults", {"person": "bureau", "codes": ["NO_SUCH_METRIC"]})
+    code, d = post("/api/workspace/watch-defaults", {"person": "bureau", "codes": ["NO_SUCH_METRIC"]}, auth=True)
     check("出厂默认拒未注册指标", code == 400 and "没有注册" in (d.get("error") or ""), f"{code} {str(d)[:70]}")
-    code, d = post("/api/workspace/watch-defaults", {"person": "bureau", "codes": []})
+    code, d = post("/api/workspace/watch-defaults", {"person": "bureau", "codes": []}, auth=True)
     check("出厂默认拒空表", code == 400 and "至少" in (d.get("error") or ""), f"{code} {str(d)[:70]}")
 
-    code, d = post("/api/workspace/watch-defaults", {"person": "bureau", "action": "reset"})
+    code, d = post("/api/workspace/watch-defaults", {"person": "bureau", "action": "reset"}, auth=True)
     check("恢复内置默认", code == 200 and d.get("reset") is True and d.get("customized") is False,
           f"{code} {str(d)[:70]}")
     check("恢复后回到内置表", d.get("codes") == wd0.get("builtin"), f"{d.get('codes')} vs {wd0.get('builtin')}")
 
     if wd0.get("customized"):
         # 测试前本来就有覆盖：把那一份写回去，别把别人的配置变成"没配过"
-        post("/api/workspace/watch-defaults", {"person": "bureau", "codes": wd0.get("codes") or []})
+        post("/api/workspace/watch-defaults", {"person": "bureau", "codes": wd0.get("codes") or []}, auth=True)
 
 
 def test_oversight_flow() -> None:

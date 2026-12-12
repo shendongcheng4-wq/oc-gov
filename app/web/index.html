@@ -2670,6 +2670,23 @@ html.embedded .drawer{top:0;height:100%}
   background:#f6f8fb;border:1px solid #e2e8f0;color:#7a8598;
   padding:4px 9px;margin:0 0 14px;text-indent:0;text-align:center
 }
+/* 锁死模式（未开演示）的登录墙：整页盖住，登录前不渲染任何工作台数据 */
+#lockGate{
+  position:fixed;inset:0;z-index:9999;background:var(--bg);
+  display:flex;align-items:center;justify-content:center;padding:24px
+}
+.lg-gate-card{
+  background:var(--surface);border:1px solid var(--line);border-radius:14px;
+  box-shadow:var(--shadow);padding:34px 38px;max-width:440px;text-align:center
+}
+.lg-gate-org{font-size:12px;color:var(--muted);letter-spacing:2px}
+.lg-gate-card h2{margin:10px 0 8px;font-size:22px;color:var(--ink)}
+.lg-gate-card p{margin:0 0 20px;font-size:12.5px;line-height:1.9;color:var(--ink-2)}
+.lg-gate-card .btn{
+  font:inherit;font-size:13px;padding:9px 30px;border-radius:8px;border:0;cursor:pointer;
+  background:var(--brand);color:#fff
+}
+.lg-gate-card .btn:hover{background:var(--brand-2)}
 /* 主送机关顶格；附注在成文日期下方，左空二字；抄送在最后，顶格加句号 */
 .gov-p.gov-to{text-indent:0}
 .gov-note{
@@ -4140,7 +4157,7 @@ html.ask-fold .ask-rail{display:flex}
     <div class="modal-head">
       <div>
         <h3>登录</h3>
-        <p class="head-note-off">选身份并输入口令。登录后系统才按这个身份收窄可见数据、放开写权限；未登录只能浏览演示视角。</p>
+        <p class="head-note-off">选身份并输入口令。登录后系统才按这个身份收窄可见数据、放开写权限；未登录只看到登录页，不展示任何数据。</p>
       </div>
       <span class="modal-x" id="lgClose">✕</span>
     </div>
@@ -9408,16 +9425,8 @@ function renderIdMenu() {
     reset: () => resetLocalPrefs(),
     logout: async () => {
       await doLogout();
-      AUTHD = false;
-      // 回到演示视角：角色退回本地身份的那个，罗盘页签按它重判（登出后看不到 session 了）
-      ROLE = roleOfPerson(PID.get());
-      applyRoleGate();
-      renderIdMenu();
-      // 登出后回到演示视角：工作台/提醒按当前本地 PID（未登录的演示身份）重拉
-      await loadWorkspace();
-      await loadNotify({ silent: true });
-      loadCoord();
-      toast("已登出，回到演示视角");
+      // 没有演示身份可回：登出即回到未登录，重新走 boot 的登录墙
+      location.reload();
     },
   };
   const items = [
@@ -9442,7 +9451,7 @@ function renderIdMenu() {
 
 function acctIdCard(p) {
   // authed 是「当前 session 是否有效」的缓存，renderIdMenu 前由 refreshAuth 更新
-  const who = AUTHD ? "已登录" : "演示视角 · 未登录";
+  const who = AUTHD ? "已登录" : "只读访客 · 未登录";
   return `<div class="acct-id">
       <div class="acct-av">${esc(p.avatar || "市")}</div>
       <div class="acct-who"><b>${esc(p.name)}</b><span>${esc(p.scope || "")} · ${who}</span></div>
@@ -9495,6 +9504,8 @@ async function submitLogin() {
   const res = await doLogin(person, password);
   if (!res.ok) { showLgErr(res.error || "登录失败"); return; }
   $("#loginModal").classList.remove("on");
+  // 锁死模式下整个工作台还没初始化过（boot 停在登录页），登录成功后重新进一次最干净
+  if (document.getElementById("lockGate")) { location.reload(); return; }
   // 登录成功：把本地身份切到登录的那个（读口以 session 身份为准，但本地 PID 也要一致）。
   const changed = person !== PID.get();
   PID.set(person);
@@ -14517,8 +14528,32 @@ async function refreshDash() {
   await loadWorkspace();
 }
 
+/* 未登录时的登录墙：boot 发现没有 session 就停在这里。
+   不渲染工作台，也不发后续请求 —— 那些接口在后端本来就会 401。 */
+function showLockGate() {
+  const g = document.createElement("div");
+  g.id = "lockGate";
+  g.innerHTML = `
+    <div class="lg-gate-card">
+      <div class="lg-gate-org">AI 市长工作台</div>
+      <h2>请先登录</h2>
+      <p>未登录时不展示任何数据。<br>请用你的身份与口令登录后使用。</p>
+      <button class="btn" id="lgGateBtn">登录</button>
+    </div>`;
+  document.body.appendChild(g);
+  $("#lgGateBtn").onclick = async () => {
+    if (!PP.people || !PP.people.length) {
+      try { await loadPeople(); } catch (e) { /* 取不到就打开空登录框，报错在框里 */ }
+    }
+    openLoginModal();
+  };
+}
+
 async function boot() {
   THEME.apply();  // 首屏脚本已经设过，这里兜一次：localStorage 被清过也能对上
+  // 没有 session 就不进工作台，停在登录页。
+  const w0 = await whoami();
+  if (!w0) { showLockGate(); return; }
   const res = await fetch("/api/overview");
   OV = await res.json();
 
@@ -14535,11 +14570,10 @@ async function boot() {
   applyRoleGate();
   await loadExperts();
   await loadWorkspace();
-  // 登录态：启动时问一次后端，决定右上角显示「已登录」还是「演示视角·未登录」。
-  // 不阻塞首屏；未登录时读操作照常（演示全量），写操作会被拦并引导登录。
-  // 拿到角色后顺手决定落哪一屏：单位账号直接进工作台，不必自己去找页签。
+  // 登录态：boot 已经用 whoami 确认过有 session，这里再取一次拿最新角色，
+  // 右上角据此显示「已登录」。拿到的角色决定落哪一屏：单位账号直接进工作台。
   refreshAuth().then((w) => {
-    // 登录后以 session 的角色为准（可信）；没登录就还用目录里那个
+    // 以 session 的角色为准（可信）；取不到就退回目录里那个
     ROLE = (w && w.role) || roleOfPerson(PID.get());
     renderIdMenu();
     applyRoleGate();
