@@ -59,6 +59,7 @@ from pathlib import Path
 from typing import Any
 
 import embedding
+import fastvec
 import store
 
 # ── 目录 ──────────────────────────────────────────────────────────────────
@@ -503,10 +504,82 @@ def set_validity(kb_id: str, doc_id: str, *, effective_from: Any = None,
 # ── 向量索引（每库一个 SQLite） ──────────────────────────────────────────
 
 
+# 检索缓存：一次问句要扫 7 个库、7851 块，每块 512 维逐条点积实测 0.26 s。
+# 失效键用 SQLite 的 `PRAGMA data_version`：**别的连接**一提交它就变。
+# 为什么不用文件 mtime：Windows 上同一时钟刻度内的 UPDATE 可能 mtime/size 都不变，
+# 缓存就会一直返回旧块（测试里「把 embedding 全置 NULL 后 has_vectors 仍为真」
+# 复现的就是这个）；而 data_version 是 SQLite 自己维护的，跨进程写也认。
+# 读连接常驻（每个库一条），顺带避免「读一次就把 WAL 合并掉再重读」。
+_IDX_CACHE: dict[str, dict[str, Any]] = {}
+_READ_CONNS: dict[str, sqlite3.Connection] = {}
+_IDX_LOCK = threading.RLock()
+
+
+def _drop_index_cache(kb_id: str) -> None:
+    _IDX_CACHE.pop(str(kb_id), None)
+
+
+def _close_index(kb_id: str) -> None:
+    _IDX_CACHE.pop(str(kb_id), None)
+    conn = _READ_CONNS.pop(str(kb_id), None)
+    if conn is not None:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+
+
+def _empty_index() -> dict[str, Any]:
+    return {"ver": None, "rows": [], "blobs": None, "mat": None}
+
+
+def _index_rows(kb_id: str) -> dict[str, Any]:
+    """读一个库的块与向量（缓存）。有 numpy 时 mat 已归一化，只等问句点积。"""
+    kb_id = str(kb_id)
+    path = INDEX_DIR / kb_id / "index.sqlite"
+    with _IDX_LOCK:
+        if not path.exists():
+            _close_index(kb_id)
+            return _IDX_CACHE.setdefault(kb_id, _empty_index())
+        conn = _READ_CONNS.get(kb_id)
+        if conn is None:
+            try:
+                conn = sqlite3.connect(path, check_same_thread=False)
+            except sqlite3.DatabaseError:
+                return _IDX_CACHE.setdefault(kb_id, _empty_index())
+            _READ_CONNS[kb_id] = conn
+        try:
+            ver = int(conn.execute("PRAGMA data_version").fetchone()[0])
+            hit = _IDX_CACHE.get(kb_id)
+            if hit is not None and hit["ver"] == ver:
+                return hit
+            rows: list[tuple[str, int, str, str]] = []
+            blobs: list[bytes] = []
+            for doc_id, ordinal, text, blob, meta_json in conn.execute(
+                "SELECT doc_id, ordinal, text, embedding, meta_json FROM chunks "
+                "WHERE embedding IS NOT NULL"
+            ):
+                rows.append((str(doc_id), int(ordinal), str(text), str(meta_json or "{}")))
+                blobs.append(blob)
+        except sqlite3.DatabaseError:
+            _close_index(kb_id)
+            return _IDX_CACHE.setdefault(kb_id, _empty_index())
+        mat = None
+        if blobs:
+            dims = {len(b) // 4 for b in blobs}
+            if len(dims) == 1:
+                mat = fastvec.from_blobs(blobs, dims.pop())
+        # 用上矩阵就不再留 BLOB 副本（省一份和矩阵同样大的内存）；退化路径才需要它
+        cache = {"ver": ver, "rows": rows, "blobs": None if mat is not None else blobs, "mat": mat}
+        _IDX_CACHE[kb_id] = cache
+        return cache
+
+
 class _Index:
     """一个知识库的 SQLite 向量索引。embedding 存 BLOB，进程内算余弦。"""
 
     def __init__(self, kb_id: str):
+        self._kb_id = kb_id
         self._path = INDEX_DIR / kb_id / "index.sqlite"
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
@@ -562,10 +635,13 @@ class _Index:
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 rows,
             )
+        # 这份文件重建了块：检索缓存里的向量与文本都作废
+        _drop_index_cache(self._kb_id)
 
     def delete_doc(self, doc_id: str) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
+        _drop_index_cache(self._kb_id)
 
     def has_vectors(self) -> bool:
         """这个库里有没有一块带向量。
@@ -574,15 +650,10 @@ class _Index:
         只装在本机 venv 里就是这个结果），切块照建、向量全空。此时若还只走向量
         一路，`WHERE embedding IS NOT NULL` 扫回零行 —— 库看着有 30 份文件，
         搜什么都是空。检索方必须能问出这件事，然后改走关键词。
+
+        顺带就是缓存的入口：查一次就知道有没有、有哪些块，后面检索直接用。
         """
-        path = self._path
-        if not path.exists():
-            return False
-        with sqlite3.connect(path) as conn:
-            row = conn.execute(
-                "SELECT 1 FROM chunks WHERE embedding IS NOT NULL LIMIT 1"
-            ).fetchone()
-        return row is not None
+        return bool(_index_rows(self._kb_id)["rows"])
 
     def set_embeddings(self, doc_id: str, vectors: dict[int, list[float]]) -> int:
         """按 ordinal 回填向量，只动传进来的那些块。返回更新条数。
@@ -602,6 +673,8 @@ class _Index:
                     (blob, doc_id, int(ordinal)),
                 )
                 n += max(0, int(cur.rowcount or 0))
+        if n:
+            _drop_index_cache(self._kb_id)
         return n
 
     def search(self, query_vec: list[float], k: int) -> list[dict[str, Any]]:
@@ -609,16 +682,36 @@ class _Index:
         if k <= 0:
             return []
         query = [float(x) for x in query_vec]
+        cache = _index_rows(self._kb_id)
+        rows = cache["rows"]
+        if not rows:
+            return []
+        hits: list[dict[str, Any]] = []
+
+        # 有 numpy：一次矩阵乘出全部分数。meta 只解析进 top-k 的那几行，
+        # 不再为 7851 块各解析一次 JSON（那一步单独就要 20 ms）。
+        if cache["mat"] is not None:
+            got = fastvec.top(cache["mat"], query, k)
+            if got is None:
+                return []
+            for i, score in got:
+                doc_id, ordinal, text, meta_json = rows[i]
+                hits.append(
+                    {
+                        "doc_id": doc_id,
+                        "ordinal": ordinal,
+                        "text": text,
+                        "score": score,
+                        "meta": _load_meta(meta_json),
+                    }
+                )
+            return hits
+
         qnorm = math.sqrt(sum(x * x for x in query))
         if qnorm == 0:
             return []
-        with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT doc_id, ordinal, text, embedding, meta_json FROM chunks "
-                "WHERE embedding IS NOT NULL"
-            ).fetchall()
-        hits: list[dict[str, Any]] = []
-        for doc_id, ordinal, text, blob, meta_json in rows:
+        for row, blob in zip(rows, cache["blobs"] or []):
+            doc_id, ordinal, text, meta_json = row
             vec = struct.unpack(f"<{len(blob) // 4}f", blob)
             if len(vec) != len(query):
                 continue
@@ -888,6 +981,7 @@ def delete_base(kb_id: str) -> bool:
         return False
     state["bases"] = keep
     store.write(FILE, state)
+    _close_index(kb_id)
     _remove_tree(FILES_DIR / kb_id)
     _remove_tree(INDEX_DIR / kb_id)
     return True
@@ -1767,3 +1861,20 @@ def stats() -> dict[str, Any]:
         "embedding": embedding_available(),
         "vector_active": _HAVE_EMBED or _embed_model() is not None,
     }
+
+
+def warm() -> dict[str, Any]:
+    """预热：把各库的块与归一化向量矩阵读进缓存。启动时后台跑一次。
+
+    只读盘、不编码问句：矩阵是索引里现成的 BLOB，一次读入约几十毫秒，
+    之后每次检索只剩一次矩阵乘。失败不算错（索引可能还没建）。
+    """
+    bases = list_bases()
+    warmed = 0
+    for b in bases:
+        try:
+            if _index_rows(b["id"])["mat"] is not None:
+                warmed += 1
+        except Exception:  # noqa: BLE001 —— 预热不承担可用性
+            continue
+    return {"ok": True, "bases": len(bases), "vectors": warmed}

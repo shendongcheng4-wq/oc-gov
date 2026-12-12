@@ -818,6 +818,22 @@ def search(
     return search_in(index(person, domain), query, limit)
 
 
+def warm(person: dict[str, Any] | None = None) -> dict[str, Any]:
+    """预热：建一次索引、把文档向量算进缓存。启动时后台跑，首问就不用等。
+
+    第一次问知识库的 2.7 秒全花在「把 45 条正文过一遍模型」上；这些向量算过
+    一次就留在进程里。预热失败不算错 —— 它只是让首问快一点，不是可用性的一部分。
+    """
+    if not embedding.embedding_available():
+        return {"ok": False, "reason": "embedding_unavailable"}
+    try:
+        entries = index(person)
+        _vector_scores("预热点", entries)
+    except Exception:  # noqa: BLE001 —— 预热失败不打断任何东西
+        return {"ok": False, "reason": "warm_failed"}
+    return {"ok": True, "entries": len(entries), "vectors": len(_VEC_CACHE)}
+
+
 answer_kinds = {"metric": "指标口径", "oversight": "督办事项", "meeting": "会议记录", "decision": "会议议定"}
 
 

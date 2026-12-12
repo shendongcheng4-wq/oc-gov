@@ -238,6 +238,9 @@ def parse(text: str) -> dict[str, Any]:
 # 按 (mtime, size) 缓存整份解析结果；写路径（delete / repoint / 导入）改完文件
 # mtime 就变，下一次调用自然重读，不需要谁记得来清缓存。
 _STATE: dict[str, Any] = {"key": None, "doc": None}
+# 条文二字组（BM25 的语料）缓存：6920 条、每条要过一遍 replace/切片，实测一次
+# 160 ms，而条文只在改库时变。跟着 _STATE 的文件 key 走，写路径清 _STATE 时一并清。
+_BG: dict[str, Any] = {"key": None, "by_book": {}}
 
 
 def _state_key() -> tuple[int, int] | None:
@@ -252,6 +255,8 @@ def _drop_state_cache() -> None:
     """写完之后主动作废：Windows 上 mtime 粒度粗，同一毫秒内改两次可能撞同一把钥匙。"""
     _STATE["key"] = None
     _STATE["doc"] = None
+    _BG["key"] = None
+    _BG["by_book"].clear()
 
 
 def _state() -> dict[str, Any]:
@@ -814,23 +819,37 @@ def search(
         books = [b for b in books if region_of(b) == str(region)]
     if only_valid:
         books = [b for b in books if rag.is_active(rag.validity(b))]
-    pool: list[tuple[dict[str, Any], dict[str, Any], dict[str, int]]] = []
+    pool: list[tuple[dict[str, Any], dict[str, Any], dict[str, int], frozenset[str], int, set[str], set[str]]] = []
+    # 每条的二词组按书缓存：第一次算 160 ms，之后只做拼接。书/条文改了就换 key。
+    # 章名/节名的二字组、词频集合、长度一起存：打分时每条都要用，现算是 1.4 万次
+    # 切片 + 6920 次 set()，比缓存多花的这点内存贵得多。
+    bg_key = _STATE.get("key")
+    if _BG["key"] != bg_key:
+        _BG["key"] = bg_key
+        _BG["by_book"].clear()
     for book in books:
-        for art in book.get("articles") or []:
-            bg = _bigram_counts(
-                f"{art.get('text') or ''} {art.get('chapter_title') or ''} {art.get('section_title') or ''}"
-            )
-            if bg:
-                pool.append((book, art, bg))
+        bid = str(book.get("id") or "")
+        items = _BG["by_book"].get(bid)
+        if items is None:
+            items = []
+            for art in book.get("articles") or []:
+                chap = str(art.get("chapter_title") or "")
+                sect = str(art.get("section_title") or "")
+                bg = _bigram_counts(f"{art.get('text') or ''} {chap} {sect}")
+                if bg:
+                    items.append((art, bg, frozenset(bg), sum(bg.values()), _bigrams(chap), _bigrams(sect)))
+            _BG["by_book"][bid] = items
+        for art, bg, bg_set, dl, chap_bg, sect_bg in items:
+            pool.append((book, art, bg, bg_set, dl, chap_bg, sect_bg))
     if not pool:
         return []
 
     df: dict[str, int] = {}
-    for _b, _a, bg in pool:
-        for g in q_bg & set(bg):
+    for _b, _a, _bg, bg_set, _dl, _c, _s in pool:
+        for g in q_bg & bg_set:
             df[g] = df.get(g, 0) + 1
     total = len(pool)
-    avgdl = sum(sum(bg.values()) for _b, _a, bg in pool) / total or 1.0
+    avgdl = sum(_dl for _b, _a, _bg, _s2, _dl, _c, _s in pool) / total or 1.0
     k1, b = 1.2, 0.75
 
     def idf(g: str) -> float:
@@ -840,9 +859,8 @@ def search(
     q_weight = sum(idf(g) for g in q_bg) or 1.0
     ask_when = bool(_ASK_WHEN_RE.search(q))
     raw_hits: list[tuple[dict[str, Any], dict[str, Any], float]] = []
-    for book, art, bg in pool:
-        inter = q_bg & set(bg)
-        dl = sum(bg.values()) or 1
+    for book, art, bg, bg_set, dl, chap_bg, sect_bg in pool:
+        inter = q_bg & bg_set
         norm = k1 * (1 - b + b * dl / avgdl)
         score = sum(
             idf(g) * (bg[g] * (k1 + 1)) / (bg[g] + norm) for g in inter
@@ -851,14 +869,12 @@ def search(
         # 章名本身就是主题词：「主动公开」既是第三章的章名，也是最常见的问法。
         # 问句把某个章名的大部分二字组都盖住时，这一章里的条文整体加权 —— 这不是
         # 猜，是用原文自己的层级做先验（章名是立法者写的分类标签）。
-        chap_bg = _bigrams(str(art.get("chapter_title") or ""))
         if chap_bg:
             ratio = len(q_bg & chap_bg) / len(chap_bg)
             if ratio >= 0.5:
                 score *= 1 + 0.3 * ratio
         # 节名同理，只是更细（「简易程序」是第二节的名字，不是章的）。
         # 权重给得比章低：节名短，两三个字全中更容易是巧合。
-        sect_bg = _bigrams(str(art.get("section_title") or ""))
         if sect_bg:
             s_ratio = len(q_bg & sect_bg) / len(sect_bg)
             if s_ratio >= 0.5:
@@ -893,3 +909,18 @@ def stats() -> dict[str, int]:
         "articles": sum(len(b.get("articles") or []) for b in books),
         "chapters": sum(len(b.get("chapters") or []) for b in books),
     }
+
+
+def warm() -> dict[str, Any]:
+    """预热：把 BM25 二字组池与法条向量矩阵建进缓存。启动时后台跑一次。
+
+    第一次问法条要 0.5 秒：6920 条切片 + 全区 512 维点积。切片结果和归一化
+    矩阵都缓存在进程里，预热一次，之后每次问都是几十毫秒。失败不算错。
+    """
+    if not _state()["books"]:
+        return {"ok": False, "reason": "no_books"}
+    try:
+        search("预热点", limit=1)
+    except Exception:  # noqa: BLE001 —— 预热只是快，不承担可用性
+        return {"ok": False, "reason": "warm_failed"}
+    return {"ok": True, "books": len(_state()["books"])}

@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 import embedding
+import fastvec
 import store
 
 FILE = "law_idx"
@@ -46,7 +47,28 @@ _BATCH = 32
 MIN_SIM = 0.55
 
 _LOCK = threading.Lock()
-_CACHE: dict[str, Any] = {"mtime": -1.0, "rows": []}
+# key = 索引主文件的 (mtime, size)。mat 非空时 rows 只存 (book_id, no)；
+# 没有 numpy 时 rows 存 (book_id, no, array, norm)。
+_CACHE: dict[str, Any] = {"key": None, "rows": [], "mat": None}
+
+
+def _file_key() -> tuple[int, int] | None:
+    """索引文件指纹。只用主文件的 (mtime, size)：
+    读连接一关，SQLite 会把 WAL 合并回主文件并删掉 -wal，把 WAL 也算进指纹
+    会让「自己读一次」变成「缓存失效一次」。写路径在本进程里显式 _drop_cache()；
+    别的进程改索引，主文件 mtime 在 WAL 合并后同样会变。
+    """
+    try:
+        st = DB_PATH.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _drop_cache() -> None:
+    _CACHE["key"] = None
+    _CACHE["rows"] = []
+    _CACHE["mat"] = None
 
 
 def _hash(text: str) -> str:
@@ -195,6 +217,8 @@ def sync(
             total = conn.execute("SELECT COUNT(*) FROM articles").fetchone()[0]
         finally:
             conn.close()
+        # 写完了让检索侧下次重读（WAL 模式下主文件 mtime 未必变，不能只靠它）
+        _drop_cache()
 
     return {
         "books": len(scope),
@@ -211,25 +235,37 @@ def clear() -> None:
         DB_PATH.unlink(missing_ok=True)
     except OSError:
         pass
-    _CACHE["mtime"] = -1.0
-    _CACHE["rows"] = []
+    _drop_cache()
 
 
-def _load() -> list[tuple[str, int, array, float]]:
-    """把全部向量读进内存并算好模长。文件没变就用缓存。"""
-    st = DB_PATH.stat()
-    if _CACHE["mtime"] == st.st_mtime:
-        return _CACHE["rows"]
+def _load() -> dict[str, Any]:
+    """把全部向量读进内存。文件没变就用缓存。
+
+    有 numpy 时缓存一张归一化矩阵（rows 只留 book_id/no，省一份 14 MB 的
+    array 副本）；没有就维持原来的 (book_id, no, array, norm) 逐条列表。
+    """
+    key = _file_key()
+    if key is not None and _CACHE["key"] == key:
+        return _CACHE
     with _connect() as conn:
         rows = conn.execute("SELECT book_id, no, vec FROM articles").fetchall()
-    out: list[tuple[str, int, array, float]] = []
-    for bid, no, blob in rows:
-        vec = array("f")
-        vec.frombytes(blob)
-        norm = math.sqrt(sum(x * x for x in vec)) or 1.0
-        out.append((str(bid), int(no), vec, norm))
-    _CACHE.update(mtime=st.st_mtime, rows=out)
-    return out
+    ids = [(str(bid), int(no)) for bid, no, _blob in rows]
+    mat = None
+    if rows:
+        dims = {len(blob) // 4 for _bid, _no, blob in rows}
+        if len(dims) == 1:
+            mat = fastvec.from_blobs([blob for _bid, _no, blob in rows], dims.pop())
+    if mat is not None:
+        out: list[tuple[str, int]] = ids
+    else:
+        out = []
+        for bid, no, blob in rows:
+            vec = array("f")
+            vec.frombytes(blob)
+            norm = math.sqrt(sum(x * x for x in vec)) or 1.0
+            out.append((str(bid), int(no), vec, norm))
+    _CACHE.update(key=key, rows=out, mat=mat)
+    return _CACHE
 
 
 def search(query: str, *, k: int = 60) -> list[dict[str, Any]]:
@@ -241,9 +277,26 @@ def search(query: str, *, k: int = 60) -> list[dict[str, Any]]:
     if not vecs:
         return []
     src = vecs[0]
+    limit = max(1, int(k))
+    cache = _load()
+
+    # 有 numpy：一次矩阵乘出全部分数，取 top-k 再按阈值筛。
+    # 与逐条算的顺序不完全一样（这里是「先取 top-k 再筛」），但结果等价：
+    # 通过阈值的一定在 top-k 里，除非通过阈值的本来就不足 k 条。
+    if cache["mat"] is not None:
+        got = fastvec.top(cache["mat"], src, limit)
+        if got is None:
+            return []
+        rows = cache["rows"]
+        return [
+            {"book_id": rows[i][0], "no": rows[i][1], "score": round(score, 4)}
+            for i, score in got
+            if score >= MIN_SIM
+        ]
+
     qnorm = math.sqrt(sum(x * x for x in src)) or 1.0
     scored: list[tuple[float, str, int]] = []
-    for bid, no, vec, norm in _load():
+    for bid, no, vec, norm in cache["rows"]:
         if len(vec) != len(src):
             continue
         dot = sum(a * b for a, b in zip(src, vec))
@@ -253,5 +306,5 @@ def search(query: str, *, k: int = 60) -> list[dict[str, Any]]:
     scored.sort(reverse=True)
     return [
         {"book_id": bid, "no": no, "score": round(score, 4)}
-        for score, bid, no in scored[: max(1, int(k))]
+        for score, bid, no in scored[:limit]
     ]

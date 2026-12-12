@@ -5002,6 +5002,20 @@ def main() -> None:
         ),
         flush=True,
     )
+
+    # 检索预热：知识库/法条/资料库的第一问要先算向量与二字组池，实测 1.3 秒；
+    # 放到后台线程先做掉，人坐到屏幕前问第一句时就不用等。读的是本地缓存和
+    # 派生数据，不写任何东西；失败也不影响服务（那只是「首问慢一点」）。
+    def _warm_search() -> None:
+        try:
+            knowledge_mod.warm()
+            law_mod.warm()
+            rag_mod.warm()
+        except Exception:  # noqa: BLE001 —— 预热不承担可用性
+            pass
+
+    threading.Thread(target=_warm_search, name="search-warm", daemon=True).start()
+
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

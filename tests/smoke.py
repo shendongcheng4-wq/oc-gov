@@ -3259,6 +3259,56 @@ def test_knowledge() -> None:
         kb.embedding.embedding_available = orig_avail  # type: ignore[assignment]
     check("灰度区以下一律不召回（字面再强也不行）", not g_low, str([h["id"] for h in g_low]))
 
+    # 可选向量加速层：numpy 在时走矩阵乘，结果必须与逐条点积一致；不在时返回
+    # None 让调用方退回原循环。两条都钉住，是因为它决定「快不快」，不该决定「准不准」。
+    import fastvec
+
+    if fastvec.available():
+        import math as _math
+        import struct as _struct
+
+        vecs = [[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [1.0, 1.0, 0.0], [0.2, 0.1, 0.9]]
+        blobs = [_struct.pack("<3f", *v) for v in vecs]
+        mat = fastvec.from_blobs(blobs, 3)
+        query = [1.0, 0.5, 0.2]
+        got = fastvec.top(mat, query, 3)
+        qn = _math.sqrt(sum(x * x for x in query))
+        ref = sorted(
+            (
+                (i, sum(a * b for a, b in zip(query, v))
+                    / (qn * (_math.sqrt(sum(x * x for x in v)) or 1.0)))
+                for i, v in enumerate(vecs)
+            ),
+            key=lambda x: x[1],
+            reverse=True,
+        )
+        check("向量加速：可用时返回结果", bool(got), str(got))
+        check(
+            "向量加速：top-k 与逐条点积一致",
+            [i for i, _ in got] == [i for i, _ in ref[:3]]
+            and max(abs(s - r) for (_, s), (_, r) in zip(got, ref[:3])) < 1e-6,
+            f"{got} vs {ref[:3]}",
+        )
+        check("向量加速：维度对不上时降级", fastvec.from_blobs(blobs, 2) is None, "")
+        check("向量加速：空批次降级", fastvec.from_blobs([], 3) is None, "")
+        orig_np = fastvec._np
+        fastvec._np = None
+        try:
+            check(
+                "向量加速：numpy 不在时返回 None",
+                fastvec.from_blobs(blobs, 3) is None and fastvec.top(mat, query, 3) is None,
+                "",
+            )
+        finally:
+            fastvec._np = orig_np
+
+    warmed = kb.warm(mayor)
+    check(
+        "知识库可预热（首问不必等冷启动）",
+        warmed.get("ok") is True or not kb.embedding.embedding_available(),
+        str(warmed),
+    )
+
     # 文档向量缓存：同一份语料连查两次，第二次不该再把每条正文过一遍模型。
     # 这条钉的是「知识库检索 3.5 秒」的根因——不缓存时每次请求都要全量编码。
     # 没有装 fastembed 的机器上向量这条路本来就不走，跳过。
@@ -5821,6 +5871,8 @@ def test_rag() -> None:
     base = rag.create_base("测试资料库", "用于冒烟测试")
     check("建库返回 id", bool(base.get("id")), str(base))
     check("库列表包含新库", any(b["id"] == base["id"] for b in rag.list_bases()), "")
+    wres = rag.warm()
+    check("资料库可预热（索引矩阵进缓存）", wres.get("ok") is True and "bases" in wres, str(wres))
 
     # 上传一个 txt 文档
     body = (
@@ -5938,6 +5990,18 @@ def test_rag() -> None:
             check("模型不可用时回填应报错", False, "没有抛错")
         except RuntimeError as exc:
             check("模型不可用时回填明确报错", "向量模型不可用" in str(exc), str(exc)[:60])
+
+    # 索引缓存：读一次建缓存，写完块必须失效 —— 不失效的话新上传的文件搜不到，
+    # 删掉的还搜得到，而且都没有报错。
+    probe = rag._Index(base["id"])
+    probe.replace_doc_chunks("cache-probe", ["缓存探针"], None)
+    rag._index_rows(base["id"])
+    check("rag 索引读入缓存", base["id"] in rag._IDX_CACHE, "")
+    probe.replace_doc_chunks("cache-probe", ["缓存探针改了"], None)
+    check("写完块缓存失效", base["id"] not in rag._IDX_CACHE, "")
+    rag._index_rows(base["id"])
+    probe.delete_doc("cache-probe")
+    check("删块也会清缓存", base["id"] not in rag._IDX_CACHE, "")
 
     # 删除文档与库
     check("删除文档成功", rag.delete_document(base["id"], doc["id"]) is True, "")
@@ -6149,6 +6213,17 @@ def test_lawbook() -> None:
     hits = lawbook.search("申请公开多久能答复", limit=3)
     check("问时限命中对的那一条", bool(hits) and hits[0]["no"] == 4,
           str([(h["no"], h["score"]) for h in hits]))
+    # 二字组池按书缓存：第二次检索直接用缓存，不再把 6920 条条文重切一遍
+    lawbook.search("申请公开多久能答复", limit=3)
+    pool_hit = lawbook._BG["by_book"].get(book["id"])
+    lawbook.search("申请公开多久能答复", limit=3)
+    check(
+        "法条二字组池被缓存（不重复切片）",
+        pool_hit is not None and lawbook._BG["by_book"].get(book["id"]) is pool_hit,
+        "",
+    )
+    wres = lawbook.warm()
+    check("法条库可预热（池与向量进缓存）", wres.get("ok") is True and wres.get("books", 0) >= 1, str(wres))
     # law.json 有 7 MB：每次检索都重解析一遍，是「问一句卡一秒」的主要来源之一。
     # 只钉「同一份文件连读两次拿到同一份」，不钉耗时（机器差异太大）。
     st1, st2 = lawbook._state(), lawbook._state()
@@ -6239,6 +6314,7 @@ def test_lawbook() -> None:
     check("统计口径一致", stats["books"] >= 1 and stats["articles"] >= 4, str(stats))
     check("删除法规", lawbook.delete_book(book["id"]) is True, "")
     check("删除后书单里没有了", all(b["id"] != book["id"] for b in lawbook.list_books()), "")
+    check("删书后二字组池一并失效", book["id"] not in lawbook._BG["by_book"], "")
     # 写路径必须把缓存作废：worker 是长驻进程，缓存不失效的话删完还能搜到
     after_delete = lawbook._state()
     check(
