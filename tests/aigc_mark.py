@@ -154,10 +154,11 @@ def t_offline() -> None:
     os.environ.setdefault("OCGOV_DATA", str(ROOT / "data" / "_test_aigc"))
     sys.path.insert(0, str(ROOT / "tools"))
     import export_offline
-    page = export_offline.build_html({}, {"generated": "2026-11-17 09:00",
-                                         "period": "2026年9月", "city": "某市",
-                                         "disclosed_on": "", "person": {"name": "市长"},
-                                         "threads": False, "endpoints": 0})
+    meta = {"generated": "2026-11-17 09:00",
+            "period": "2026年9月", "city": "某市",
+            "disclosed_on": "", "person": {"name": "市长"},
+            "threads": False, "endpoints": 0}
+    page = export_offline.build_html({}, {}, meta)
     check("有隐式标识 meta", '<meta name="AIGC" content="1">' in page)
     check("有提供者 meta", 'name="AIGC-Provider"' in page)
     check("有显式标识页脚", export_offline.AIGC_TEXT in page)
