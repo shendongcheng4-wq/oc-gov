@@ -4760,7 +4760,7 @@ async function compassCfg() {
   let cv = (OV && OV.compass_rules) || null;
   if (!cv) {
     try {
-      const r = await fetch("/api/compass/rules");
+      const r = await fetch("/api/compass/rules", { headers: authHeaders() });
       if (r.ok) cv = await r.json();
     } catch (e) { /* 调用方统一报错 */ }
     if (cv) OV = { ...(OV || {}), compass_rules: cv };
@@ -4966,7 +4966,7 @@ async function saveLimit(pop, code, isClear) {
   try {
     const res = await fetch("/api/workspace/watch-limits", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Person-Id": PID.get() },
+      headers: authHeaders({ "X-Person-Id": PID.get() }),
       body: JSON.stringify(body),
     });
     const d = await res.json();
@@ -6710,7 +6710,7 @@ const EXP_FIX = [
    编辑后写进 data/experts.json，前端每次启动从这里拉最新名单。 */
 async function loadExperts() {
   try {
-    const d = await (await fetch("/api/experts")).json();
+    const d = await (await fetch("/api/experts", { headers: authHeaders() })).json();
     if (d && Array.isArray(d.experts) && d.experts.length) {
       EXP.list = d.experts;
     } else {
@@ -7108,7 +7108,7 @@ async function resumePending() {
   const probe = async () => {
     try {
       const r = await fetch(`/api/ask/turn/${encodeURIComponent(p.turnId)}?after=0`, {
-        headers: { "X-Person-Id": PID.get() },
+        headers: authHeaders({ "X-Person-Id": PID.get() }),
       });
       if (r.status === 404) return "gone";
       return await r.json();
@@ -7441,7 +7441,7 @@ async function ask(question, opts = {}) {
   try {
     const res = await fetch("/api/ask/stream", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Person-Id": PID.get() },
+      headers: authHeaders({ "X-Person-Id": PID.get() }),
       body: JSON.stringify({
         question,
         thread_id: THREAD,
@@ -7546,7 +7546,7 @@ async function resumeTurn(turnId, getSeq, setSeq, handle) {
     try {
       const r = await fetch(
         `/api/ask/turn/${encodeURIComponent(turnId)}?after=${getSeq()}`,
-        { headers: { "X-Person-Id": PID.get() } },
+        { headers: authHeaders({ "X-Person-Id": PID.get() }) },
       );
       if (r.status === 404) return "gone";   // 过期，或根本不是自己的轮次
       d = await r.json();
@@ -7568,7 +7568,7 @@ async function fetchThreadQuietly() {
   if (!THREAD) return null;
   try {
     const r = await fetch(`/api/threads/${encodeURIComponent(THREAD)}`, {
-      headers: { "X-Person-Id": PID.get() },
+      headers: authHeaders({ "X-Person-Id": PID.get() }),
     });
     if (!r.ok) return null;
     const d = await r.json();
@@ -7983,7 +7983,7 @@ let EXAMPLES = [];
 
 async function loadExamples() {
   try {
-    const d = await (await fetch("/api/ask/examples")).json();
+    const d = await (await fetch("/api/ask/examples", { headers: authHeaders() })).json();
     EXAMPLES = (d.items || []).filter((x) => x && x.q).slice(0, 6);
   } catch (e) {
     EXAMPLES = [];   // 拉不到就不显示，空态退回原来那一句，不影响提问
@@ -8195,7 +8195,7 @@ async function refreshThreads() {
     const url = q ? `/api/threads?q=${encodeURIComponent(q)}` : "/api/threads";
     // 会话是按身份存的，不带这个头就会拿到「默认身份」那一屏 —— 切人之后
     // 列表还停在原处，看起来像没生效。
-    const d = await (await fetch(url, { headers: { "X-Person-Id": PID.get() } })).json();
+    const d = await (await fetch(url, { headers: authHeaders({ "X-Person-Id": PID.get() }) })).json();
     THREADS = d.items || [];
     renderChats();
   } catch (e) { /* 列表拉不到不影响问数 */ }
@@ -8227,7 +8227,7 @@ function startRename(item) {
     try {
       const r = await fetch(`/api/threads/${encodeURIComponent(id)}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json", "X-Person-Id": PID.get() },
+        headers: authHeaders({ "X-Person-Id": PID.get() }),
         body: JSON.stringify({ title: val }),
       });
       const d = await r.json().catch(() => ({}));
@@ -8259,7 +8259,7 @@ async function deleteThread(id) {
   try {
     const r = await fetch(`/api/threads/${encodeURIComponent(id)}`, {
       method: "DELETE",
-      headers: { "X-Person-Id": PID.get() },
+      headers: authHeaders({ "X-Person-Id": PID.get() }),
     });
     const d = await r.json().catch(() => ({}));
     if (!d.ok) {
@@ -8297,7 +8297,7 @@ async function openThread(id) {
     setRunning(!!(RUN && RUN.threadId && RUN.threadId === id));
     return;
   }
-  const res = await fetch(`/api/threads/${id}`, { headers: { "X-Person-Id": PID.get() } });
+  const res = await fetch(`/api/threads/${id}`, { headers: authHeaders({ "X-Person-Id": PID.get() }) });
   if (!res.ok) { THREAD = null; renderThread(null); renderChats(); return; }
   const d = await res.json();
   renderThread(d.thread);
@@ -8352,7 +8352,7 @@ async function newThread() {
 }
 
 async function loadModels() {
-  MODELS = await (await fetch("/api/models")).json();
+  MODELS = await (await fetch("/api/models", { headers: authHeaders() })).json();
   // 模型状态在对话底部和历史那一屏的页脚各有一份，一起刷
   document.querySelectorAll("[data-model-pill]").forEach((pill) => {
     if (!MODELS.ready) {
@@ -8400,7 +8400,7 @@ let PLUGINS = { available: false, plugins: 0, plugin_list: [], import_error: "",
 
 async function loadPlugins() {
   try {
-    const d = await (await fetch("/api/plugins")).json();
+    const d = await (await fetch("/api/plugins", { headers: authHeaders() })).json();
     if (d && d.ok !== false) { d._q = PLUGINS._q || ""; PLUGINS = d; }
   } catch (_) {
     PLUGINS = { available: false, plugins: 0, plugin_list: [], import_error: "无法连接后端", agent_error: "", plugins_dir: "", _q: PLUGINS._q || "" };
@@ -8413,7 +8413,7 @@ let RAG = { bases: [] };
 
 async function loadRag() {
   try {
-    RAG = await (await fetch("/api/rag/bases")).json();
+    RAG = await (await fetch("/api/rag/bases", { headers: authHeaders() })).json();
   } catch (_) {
     RAG = { bases: [] };
   }
@@ -9602,7 +9602,7 @@ async function loadWorkspace() {
   // V3：工作台页签按身份各存一份，先载入再渲染，页签才不会闪空
   loadDesks();
   try {
-    const res = await fetch("/api/workspace", { headers: { "X-Person-Id": PID.get() } });
+    const res = await fetch("/api/workspace", { headers: authHeaders({ "X-Person-Id": PID.get() }) });
     const d = await res.json();
     if (!d.ok) throw new Error(d.error || "接口异常");
     WS = d;
@@ -9766,7 +9766,7 @@ async function markSeen(keys) {
   try {
     const res = await fetch("/api/workspace/feed-seen", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Person-Id": PID.get() },
+      headers: authHeaders({ "X-Person-Id": PID.get() }),
       body: JSON.stringify({ keys: keys || [] }),
     });
     const d = await res.json();
@@ -9927,7 +9927,7 @@ async function saveWatch(codes, msg) {
     if (added.length) watchAtMarkToday(added);
     const res = await fetch("/api/workspace/watch", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Person-Id": PID.get() },
+      headers: authHeaders({ "X-Person-Id": PID.get() }),
       body: JSON.stringify({ codes }),
     });
     const d = await res.json();
@@ -9952,7 +9952,7 @@ async function openWatchDefaults() {
   const pid = PID.get();
   try {
     const res = await fetch("/api/workspace/watch-defaults", {
-      headers: { "X-Person-Id": pid },
+      headers: authHeaders({ "X-Person-Id": pid }),
     });
     const d = await res.json();
     if (!res.ok || !d.ok) return toast(d.error || "读取出厂默认失败");
@@ -10097,7 +10097,7 @@ async function setSaved(mid, tid, want, deskId) {
   try {
     await fetch("/api/saved", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Person-Id": PID.get() },
+      headers: authHeaders({ "X-Person-Id": PID.get() }),
       body: JSON.stringify(want ? { thread_id: tid, message_id: mid } : { action: "remove", message_id: mid }),
     });
   } catch (e) { /* 离线不影响本机状态 */ }
@@ -10293,7 +10293,7 @@ async function saveFollow(ids, msg) {
   try {
     const res = await fetch("/api/workspace/follow", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Person-Id": PID.get() },
+      headers: authHeaders({ "X-Person-Id": PID.get() }),
       body: JSON.stringify({ ids }),
     });
     const d = await res.json();
@@ -10381,7 +10381,7 @@ async function saveLayout() {
   try {
     const res = await fetch("/api/workspace/layout", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Person-Id": PID.get() },
+      headers: authHeaders({ "X-Person-Id": PID.get() }),
       body: JSON.stringify({ blocks }),
     });
     const d = await res.json();
@@ -11227,7 +11227,7 @@ function dcBindSide() {
 async function dcLoadWsOpt() {
   if (DC.wsOpt) return DC.wsOpt;
   try {
-    const res = await fetch("/api/wenshu/options", { headers: { "X-Person-Id": PID.get() } });
+    const res = await fetch("/api/wenshu/options", { headers: authHeaders({ "X-Person-Id": PID.get() }) });
     const d = await res.json();
     if (d && d.ok) DC.wsOpt = d;
   } catch (e) {
@@ -11536,7 +11536,7 @@ async function dcReview() {
   try {
     const res = await fetch(ws ? "/api/wenshu/review" : "/api/briefdoc/review", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Person-Id": PID.get() },
+      headers: authHeaders({ "X-Person-Id": PID.get() }),
       body: JSON.stringify(ws ? { meta: ws.meta, doc: ws.doc } : { meta: d.meta, blocks: d.blocks }),
     });
     const r = await res.json();
@@ -11631,7 +11631,7 @@ function dcJump(blk) {
 async function dcPost(payload) {
   const res = await fetch("/api/briefdoc", {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Person-Id": PID.get() },
+    headers: authHeaders({ "X-Person-Id": PID.get() }),
     body: JSON.stringify(payload),
   });
   const d = await res.json();
@@ -11686,7 +11686,7 @@ async function openDocModal() {
   const pid = PID.get();
   if (!DC.opt || DC.pid !== pid) {
     try {
-      const res = await fetch("/api/briefdoc/options", { headers: { "X-Person-Id": pid } });
+      const res = await fetch("/api/briefdoc/options", { headers: authHeaders({ "X-Person-Id": pid }) });
       const d = await res.json();
       if (!d.ok) throw new Error(d.error || "读取配置失败");
       DC.opt = d;
@@ -11801,7 +11801,7 @@ async function dcDownloadDocx() {
     const wsExport = DC.tab === "bulletin" && DC.ws.kind !== "bulletin";
     const res = await fetch(wsExport ? "/api/wenshu/docx" : "/api/briefdoc/docx", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Person-Id": PID.get() },
+      headers: authHeaders({ "X-Person-Id": PID.get() }),
       body: JSON.stringify(payload),
     });
     const out = await res.json();
@@ -12069,7 +12069,7 @@ async function dcGenerateWs() {
   try {
     const res = await fetch("/api/wenshu", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Person-Id": PID.get() },
+      headers: authHeaders({ "X-Person-Id": PID.get() }),
       body: JSON.stringify({
         kind: w.kind,
         fields: {
@@ -12247,7 +12247,7 @@ async function calFetchSchedule(tries = 3) {
     const timer = setTimeout(() => ac.abort(), CAL_TIMEOUT);
     try {
       const res = await fetch("/api/schedule?days=14", {
-        headers: { "X-Person-Id": PID.get() },
+        headers: authHeaders({ "X-Person-Id": PID.get() }),
         signal: ac.signal,
         cache: "no-store",
       });
@@ -12301,7 +12301,7 @@ async function loadCalBrief(seq) {
   try {
     const res = await fetch("/api/schedule/brief", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Person-Id": PID.get() },
+      headers: authHeaders({ "X-Person-Id": PID.get() }),
       body: JSON.stringify({ days: 14 }),
       signal: ac.signal,
     });
@@ -12544,7 +12544,7 @@ function closeMeetModal() { $("#meetModal").classList.remove("on"); }
 
 async function refreshMeetList() {
   try {
-    const d = await (await fetch("/api/meetings")).json();
+    const d = await (await fetch("/api/meetings", { headers: authHeaders() })).json();
     MT.list = d.items || [];
     MT.stats = d.stats || {};
     MT.units = d.units || [];
@@ -12583,7 +12583,7 @@ async function selectMeeting(id) {
   await refreshMeetList();
   $("#mtDetail").innerHTML = mtPlaceholder("读取中…");
   try {
-    const d = await (await fetch("/api/meetings/" + encodeURIComponent(id))).json();
+    const d = await (await fetch("/api/meetings/" + encodeURIComponent(id), { headers: authHeaders() })).json();
     if (!d.ok) throw new Error(d.error || "读取失败");
     if (d.units) MT.units = d.units;
     MT.notices = d.notices || [];
@@ -12898,7 +12898,7 @@ function showNoticeModal() {
 async function openNotice() {
   if (!MT.current) return;
   try {
-    const d = await (await fetch(`/api/meetings/${encodeURIComponent(MT.current)}/notice`)).json();
+    const d = await (await fetch(`/api/meetings/${encodeURIComponent(MT.current)}/notice`, { headers: authHeaders() })).json();
     if (!d.ok) { toast("生成失败：" + (d.error || "未知错误")); return; }
     const n = d.notice;
     MN = { mid: MT.current, nid: "", mode: "draft", back: "meet" };
@@ -12919,7 +12919,7 @@ async function openNotice() {
 
 async function openNoticeSent(mid, nid) {
   try {
-    const d = await (await fetch("/api/meetings/" + encodeURIComponent(mid))).json();
+    const d = await (await fetch("/api/meetings/" + encodeURIComponent(mid), { headers: authHeaders() })).json();
     if (!d.ok) { toast("读取失败：" + (d.error || "未知错误")); return; }
     const n = (d.notices || []).find((x) => x.id === nid);
     if (!n) { toast("这份通知已经不在了"); return; }
@@ -13149,7 +13149,7 @@ async function openWmPanel() {
   $("#wmToolBody").innerHTML = `<div class="mt-empty">正在连接腾讯会议…</div>`;
   $("#wmToolModal").classList.add("on");
   try {
-    const r = await fetch("/api/wemeet/tools");
+    const r = await fetch("/api/wemeet/tools", { headers: authHeaders() });
     const d = await r.json();
     if (!d.ok) {
       // 没配好不是故障，是常态：直接把怎么配摆出来，别让人对着一句报错猜。
@@ -13601,7 +13601,7 @@ function bindMeetDetail() {
         const d = await r.json();
         if (r.status === 403) return handleWriteDeny(d);
         if (!d.ok) { toast("保存失败：" + (d.error || "未知错误")); return; }
-        const m = await (await fetch("/api/meetings/" + encodeURIComponent(MT.current))).json();
+        const m = await (await fetch("/api/meetings/" + encodeURIComponent(MT.current), { headers: authHeaders() })).json();
         if (m.ok) { MT.notices = m.notices || MT.notices; renderMeetDetail(m.meeting); }
         // 左侧卡片上的「N 条事项 / N 条待核实」是服务端算的，改完必须重取 ——
         // 只重绘右边详情的话，卡片会一直显示改之前那个数，看起来像没保存成功。
@@ -14833,7 +14833,7 @@ async function kbCrawlPoll() {
   clearTimeout(KBC.timer);
   let st = null;
   try {
-    st = await (await fetch("/api/knowledge/crawl")).json();
+    st = await (await fetch("/api/knowledge/crawl", { headers: authHeaders() })).json();
   } catch (e) {
     kbCrawlNote("查不到采集状态", "bad");
     return null;
@@ -14910,7 +14910,7 @@ async function loadKb(opts = {}) {
   if ((lawKind || docKind) && KB.onlyValid) qs.set("only_valid", "1");
   let d;
   try {
-    d = await (await fetch(`/api/knowledge?${qs.toString()}`)).json();
+    d = await (await fetch(`/api/knowledge?${qs.toString()}`, { headers: authHeaders() })).json();
   } catch (e) {
     $("#kbMain").innerHTML = `<div class="kl-empty">知识库读取失败：${esc(e.message)}</div>`;
     return;
@@ -15118,7 +15118,8 @@ async function renderDocPreview(it) {
   let d;
   try {
     d = await (await fetch(
-      `/api/rag/bases/${encodeURIComponent(ref.kb_id)}/doc?doc=${encodeURIComponent(it.id)}&q=${encodeURIComponent(q)}`
+      `/api/rag/bases/${encodeURIComponent(ref.kb_id)}/doc?doc=${encodeURIComponent(it.id)}&q=${encodeURIComponent(q)}`,
+      { headers: authHeaders() }
     )).json();
   } catch (e) {
     if (seq !== DOC.seq) return;
@@ -15983,7 +15984,7 @@ document.addEventListener("click", (e) => {
     alt.disabled = true;   // 防连点：一次切换要走一趟网络 + 一次重画
     fetch(`/api/threads/${encodeURIComponent(THREAD)}/pick`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Person-Id": PID.get() },
+      headers: authHeaders({ "X-Person-Id": PID.get() }),
       body: JSON.stringify({ message_id: to }),
     })
       .then(async (r) => {
@@ -16549,7 +16550,7 @@ $("#go").onclick = () => {
     if (RUN.turnId) {
       fetch("/api/ask/cancel", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-Person-Id": PID.get() },
+        headers: authHeaders({ "X-Person-Id": PID.get() }),
         body: JSON.stringify({ turn_id: RUN.turnId }),
       }).catch(() => { /* 就算没送到，前端也已经停了，不影响用户 */ });
     }
