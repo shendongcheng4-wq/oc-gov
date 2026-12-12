@@ -13,7 +13,7 @@
 
 1. docx 默认两条标识都有，且 XML 合法；
 2. ``aigc=False`` 的一条都没有 —— 反过来标上去也是一种不实，
-   红头督办通报是用户填表、代码排版，本来就不含 AI 生成内容；
+   红头督办通报是台账装配、代码排版，本来就不含 AI 生成内容；
 3. 材料（briefdoc）的 Word 与 Markdown 两个出口都带；
 4. 文书（wenshu）的 Word 与 Markdown 两个出口都带 —— 它的「缘由段」是模型写的，
    这份稿子要送签，标识就是那句「哪一部分不是人写的」；
@@ -91,10 +91,23 @@ def t_optout() -> None:
     check("正文里没有标识", dg.AIGC_TEXT not in body)
     check("元数据里没有 AIGC", "AIGC" not in core and "人工智能" not in core)
 
-    blob = briefdoc.bulletin_docx({"task": "重点项目建设", "unit": "市发改委",
-                                   "owner": "某主任", "org": "某市政府办"})
-    body, core = parts(blob)
+    # 红头督办通报：版头 + 正文都由台账事实按规则拼，模型不参与 → 不标。
+    # 这里用一份合成的 meta/blocks，不读数据目录（本文件约定纯内存）。
+    bmeta = {
+        "kind": "bulletin", "title": "关于重点工作督办情况的通报", "city": "某市",
+        "period_label": "截至 2026年12月12日", "scope_text": "全市",
+        "generated_at": "2026-11-17 09:00", "as_of": "2026-12-12", "mock": False,
+        "aigc": False,
+        "paper": {"issuer": "某市政府办公室", "addressee": "各镇（区）人民政府：",
+                  "doc_no": "", "date_text": "2026年12月12日"},
+    }
+    bblocks = [{
+        "no": "一", "id": "oversight", "title": "重点工作推进情况", "kind": "oversight",
+        "stats": [{"label": "在办", "value": "3 项"}], "rows": [], "note": "",
+    }]
+    body, core = parts(briefdoc.to_docx(bmeta, bblocks))
     check("红头督办通报不标（无 AI 内容）", dg.AIGC_TEXT not in body and "AIGC" not in core)
+    check("红头通报的 Word 里有文号占位", "___号" in body, "")
 
 
 def t_brief() -> None:

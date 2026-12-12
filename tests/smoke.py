@@ -7453,6 +7453,12 @@ def test_http(port: int | None = None) -> None:
     )
     check("材料的导出 Markdown 可用", str(bdoc.get("markdown") or "").startswith("# "), "")
     check(
+        "HTTP 入口给红头通报版头默认值、文号留空",
+        (bdoc.get("meta", {}).get("paper") or {}).get("doc_no") == ""
+        and bool((bdoc.get("meta", {}).get("paper") or {}).get("issuer")),
+        str((bdoc.get("meta", {}).get("paper") or {}).get("doc_no")),
+    )
+    check(
         "HTTP 入口同样不给模型写数",
         (bdoc.get("model") or {}).get("source") == "rule",
         str(bdoc.get("model")),
@@ -8870,6 +8876,12 @@ def test_briefdoc() -> None:
         str([p["value"] for p in opt["periods"]][:3]),
     )
     check("配置项带指标清单", bool(opt["metrics"]), "")
+    check(
+        "配置项带红头通报版头默认值（文号空）",
+        bool(opt.get("bulletin", {}).get("issuer")) and bool(opt["bulletin"].get("addressee"))
+        and opt["bulletin"].get("doc_no") == "",
+        json.dumps(opt.get("bulletin"), ensure_ascii=False)[:90],
+    )
 
     d = doc.compose("mayor", use_model=False)
     ids = [b["id"] for b in d["blocks"]]
@@ -8961,6 +8973,18 @@ def test_briefdoc() -> None:
     body = (ROOT / "app" / "web" / "index.html").read_text(encoding="utf-8")
     check("材料弹窗在页面上", 'id="docModal"' in body and "function openDocModal" in body, "")
     check("顶栏按钮已接上分发", 'tool.dataset.tool === "doc"' in body, "")
+    # 红头通报这次改的是「谁出事实」：从前端本地模板换成服务端装配，
+    # 顺手撤掉了自动流水号。这两条钉住那次切换，防止有人再把模板搬回来。
+    check(
+        "红头通报不再本地套模板（无自动流水号）",
+        "DC.govNo" not in body and "DC.gov =" not in body and 'dcPost({ kind: "bulletin"' in body,
+        "",
+    )
+    check(
+        "红头通报的版头四件还在表单里",
+        all(k in body for k in ("#govIssuer", "#govNo", "#govTo", "#govDate")),
+        "",
+    )
     m = re.search(r"\.doc-paper\{([^}]*)\}", body)
     paper_css = m.group(1) if m else ""
     check("纸张底色写死白纸、不跟随主题", "#fff" in paper_css and "var(--" not in paper_css, paper_css[:60])
@@ -8982,14 +9006,59 @@ def test_briefdoc() -> None:
     check("docx 与 Markdown 数字同源", same, str(sorted(nums(dtext) ^ nums(d["markdown"]))[:5]))
     check("docx 没漏资料来源", all(s["department"] in dtext for s in d["meta"]["sources"]), "")
 
-    gov = doc.bulletin_docx({
-        "task": "材料测试事项", "unit": "市住建局", "owner": "张三",
-        "due_text": "2026年12月31日", "no": "溧政办通〔2026〕07 号", "date_text": "2026年11月7日",
-    })
+    # ---- 红头通报：正文取台账，文号留空不代编 ----
+    # 以前这里是「用户填四要素、前端本地套红、文号自动流水」，事实全靠手打；
+    # 现在版头仍由人填，正文换成台账装配，所以要钉住三件事：
+    # 不依赖指标期次、不自编文号、不写套话，且 Word 和纸面是同一份。
+    dgx = doc.compose("mayor", kind="bulletin", use_model=False)
+    gmeta, gblocks = dgx["meta"], dgx["blocks"]
+    check(
+        "红头通报不依赖指标期次",
+        gmeta.get("period") == "" and str(gmeta.get("period_label")).startswith("截至"),
+        f"{gmeta.get('period')!r} / {gmeta.get('period_label')}",
+    )
+    check(
+        "红头通报带版头默认值",
+        bool(gmeta.get("paper", {}).get("issuer")) and bool(gmeta["paper"].get("addressee")),
+        json.dumps(gmeta.get("paper"), ensure_ascii=False)[:80],
+    )
+    check("红头通报文号默认留空", gmeta["paper"].get("doc_no") == "", str(gmeta["paper"].get("doc_no")))
+    check(
+        "文号留空要提示去登记簿取号",
+        any("文号" in w and "登记簿" in w for w in dgx["warnings"]),
+        str(dgx["warnings"])[:80],
+    )
+    check(
+        "通报章节是台账 + 工作要求",
+        [b["id"] for b in gblocks] == ["oversight", "next"] and gblocks[-1]["title"] == "工作要求",
+        str([(b["id"], b["title"]) for b in gblocks]),
+    )
+    check(
+        "通报里没有套话、也没有自动流水号",
+        "高度重视" not in dgx["markdown"] and "挂图作战" not in dgx["markdown"]
+        and not re.search(r"〔\d{4}〕\d+\s*号", dgx["markdown"]),
+        "",
+    )
+    check(
+        "通报不标 AIGC（没有模型参与）",
+        gmeta.get("aigc") is False and doc.dg.AIGC_TEXT not in dgx["markdown"],
+        str(gmeta.get("aigc")),
+    )
+
+    gov = doc.to_docx(gmeta, gblocks)
     gtext = docparse.parse_book(gov, "gov.docx").get("text") or ""
-    check("红头公文带主送机关", "各镇（区）人民政府" in gtext, gtext[:40])
-    check("红头公文带文号与督办事项", "溧政办通" in gtext and "一、督办事项" in gtext, "")
-    check("红头公文有落款", "市住建局" in gtext and "张三" in gtext, "")
+    check("红头通报带主送机关", "各镇（区）人民政府" in gtext, gtext[:40])
+    check(
+        "红头通报的标题与章节都在 Word 里",
+        gmeta["title"] in gtext and "重点工作推进情况" in gtext and "工作要求" in gtext,
+        gtext[:60],
+    )
+    check("红头通报的文号占位在 Word 里", "〔2026〕" in gtext and "___号" in gtext, gtext[:60])
+    check(
+        "红头通报有落款与成文日期",
+        gmeta["paper"]["issuer"] in gtext and gmeta["paper"]["date_text"] in gtext,
+        gtext[-60:],
+    )
 
     # 页边距是公文最容易写错的一处：37/35/28/26 毫米。1 毫米 = 56.6929 twips，
     # 所以左 28mm 落在 1587（1587.4 取整）——Word 界面上会显示成 79.4 磅，别照着改。

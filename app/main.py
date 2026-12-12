@@ -2919,19 +2919,12 @@ class Handler(BaseHTTPRequestHandler):
             # 迟早出现「纸面 8.9、Word 里 8.5」——这类不一致比排版难看严重得多。
             # 这里只做排版，不取数、不校验事实。
             if path == "/api/briefdoc/docx":
-                source = str(body.get("source") or "compose")
-                if source == "bulletin":
-                    fields = body.get("fields") if isinstance(body.get("fields"), dict) else {}
-                    if not str(fields.get("task") or "").strip():
-                        return self._json({"ok": False, "error": "缺 task：红头公文必须写明督办事项"}, 400)
-                    data = brief_mod.bulletin_docx(fields)
-                    day = str(fields.get("date_text") or "").strip() or "draft"
-                    name = f"督办通报-{day}.docx"
-                elif isinstance(body.get("meta"), dict) and isinstance(body.get("blocks"), list):
+                if isinstance(body.get("meta"), dict) and isinstance(body.get("blocks"), list):
                     # 纸面回灌：前端把刚刚「服务端算出来的」那份 meta/blocks 原样送回来排版。
                     # 为什么允许：材料是投影，导出的 Word 必须和屏幕上一字不差；重新调一次
                     # 模型会让「下一步」那段换一种说法，用户看到的就是「文件跟纸面不一样」。
                     # 这里不产生任何事实，只把这些字段排进 docx，所以不存在「前端改数」的风险。
+                    # 红头通报也走这条：版头四件在 meta.paper 里，由人填、系统不编。
                     try:
                         data = brief_mod.to_docx(body["meta"], body["blocks"])
                     except (KeyError, TypeError, AttributeError, ValueError):

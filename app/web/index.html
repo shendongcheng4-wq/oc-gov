@@ -2618,7 +2618,7 @@ html.embedded .drawer{top:0;height:100%}
    纸张不跟主题（同 .doc-paper 约定），红头红得更正式：#d40000。 */
 .doc-paper.gov{padding:52px 60px}
 /* 还没生成时纸面不空着：直接摆一份样例，让人一眼看出「套红之后长什么样」。
-   样例只画在纸上、不进 DC.gov / DC.wsDoc，复制/下载/审校都读状态，不会把它当成品。 */
+   样例只画在纸上、不进 DC.bDoc / DC.wsDoc，复制/下载/审校都读状态，不会把它当成品。 */
 .gov-demo{
   font-family:"FangSong","仿宋","SimSun","宋体",serif;font-size:11.5px;line-height:1.7;
   border:1px dashed #e3b7a5;background:#fdf5f0;color:#a34a28;
@@ -2641,6 +2641,34 @@ html.embedded .drawer{top:0;height:100%}
 .gov-sign{
   font-family:"FangSong","仿宋","SimSun","宋体",serif;font-size:14.5px;line-height:2;
   text-align:right;margin-top:38px;color:#1a1a1a
+}
+/* 通报正文由台账装配，章节是 .dp-* 那套骨架。红头纸上要按公文口径换字体字号：
+   正文仿宋 14.5px、行距 2.1，一级标题黑体——不然一张纸上两种字形，像拼的。 */
+.doc-paper.gov .dp-h2{
+  font-family:"Heiti SC","Microsoft YaHei",sans-serif;font-size:15px;
+  margin:20px 0 8px;letter-spacing:.5px
+}
+.doc-paper.gov .dp-lead,.doc-paper.gov .dp-p{
+  font-family:"FangSong","仿宋","SimSun","宋体",serif;font-size:14.5px;line-height:2.1
+}
+.doc-paper.gov .dp-stats div,.doc-paper.gov .dp-kv li{
+  font-family:"FangSong","仿宋","SimSun","宋体",serif;font-size:12.5px;line-height:1.9
+}
+.doc-paper.gov .dp-note{
+  font-family:"FangSong","仿宋","SimSun","宋体",serif;font-size:10.5px;color:#7a8598
+}
+/* 标题下面那一行：截至哪天、什么范围。不给的话，「台账共 15 项」是谁的 15 项
+   就说不清了——而通报最怕的正是口径含糊。 */
+.gov-sub{
+  font-family:"FangSong","仿宋","SimSun","宋体",serif;font-size:12px;color:#5b6676;
+  text-align:center;margin:-10px 0 22px;text-indent:0
+}
+/* 演示数据提示。和 gov-warn 分开：前者是口径说明，后者是待办提醒，
+   一条常驻、一条填完就消失，混成一个颜色会让人以为系统在替他记事。 */
+.gov-mock{
+  font-family:"FangSong","仿宋","SimSun","宋体",serif;font-size:10.5px;
+  background:#f6f8fb;border:1px solid #e2e8f0;color:#7a8598;
+  padding:4px 9px;margin:0 0 14px;text-indent:0;text-align:center
 }
 /* 主送机关顶格；附注在成文日期下方，左空二字；抄送在最后，顶格加句号 */
 .gov-p.gov-to{text-indent:0}
@@ -10900,11 +10928,14 @@ const DC = { opt: null, cfg: null, doc: null, seq: 0, busy: false, pid: null,
   review: null,           // 审校结果。材料一重出就作废，不能拿旧结论看新材料
   rfilter: "",            // 审校筛选："" / error / warn / info
   evOpen: new Set(),      // 哪些节的「依据」是展开的。按节 id 记，重绘不丢
-  bulletin: { task: "", unit: "", owner: "", due: "" },
-  gov: null, govNo: 1,    // 红头公文结果与文号流水
-  /* 红头栏位里的三种文种：bulletin 走本地套红（四要素，不发请求），
-     qingshi / tongzhi 走服务端装配（勾事实、查体例）。分开是因为前者没有
-     可回查的结构化事实，后者每一句都要落在台账或口径表上。 */
+  /* 红头通报的版头四件：机关名 / 文号 / 主送 / 成文日期。
+     这四样是给人填的，不是事实。**文号默认空**——发文序号取决于本年度发文
+     登记簿发到第几号，系统里没有这本簿子，编出来的号一定是错的。 */
+  bulletin: { issuer: "", addressee: "", no: "", date: "" },
+  bDoc: null,             // 红头通报的装配结果。和 DC.doc 分开存：切栏位不能串纸
+  /* 红头栏位里的三种文种：三个都走服务端装配。
+     bulletin 取督办台账（统计、逐项、分单位），qingshi / tongzhi 取勾选的台账与
+     指标锚点——共同点是正文里每一句都能点回出处，不再有「本地手填套红」那条路。 */
   ws: {
     kind: "bulletin",
     subject: "", basis: "", to: "", org: "", no: "", reason: "",
@@ -10928,7 +10959,7 @@ const DC_TABS = [
 ];
 
 const DC_KINDS = [
-  { id: "bulletin", name: "督办通报", hint: "四要素套红、本地生成" },
+  { id: "bulletin", name: "督办通报", hint: "按台账装配、套红头成文" },
   { id: "qingshi", name: "请示", hint: "上行文，一文一事" },
   { id: "tongzhi", name: "通知", hint: "下行文，讲清事项与时限" },
 ];
@@ -11002,17 +11033,20 @@ function dcRenderSide() {
   dcCounts();
 }
 
-/* 督办通报：四要素，本地生成，不发请求。它没有可回查的结构化事实，
-   所以不走服务端装配——套进去的每个字都是人自己写的。 */
+/* 督办通报：版头由人填，正文从台账装配。
+   以前这里是四要素（任务/单位/责任人/时限）套一个本地模板，事实全靠手打，
+   文号还是自动流水号——而文号必须去发文登记簿取号，系统编出来的号一定是错的。
+   现在只留版头四件，正文（统计 + 逐项 + 分单位 + 工作要求）全部由 /api/briefdoc
+   从台账算出来，每个数字带台账编号，能点回详情。 */
 function dcFormBulletin() {
   const b = DC.bulletin;
   return `
-    <div><div class="dc-lab"><b>任务 / 事项</b></div><textarea class="dc-up-text" id="govTask" rows="3" placeholder="例：三和王家村城中村环境综合整治">${esc(b.task)}</textarea></div>
-    <div><div class="dc-lab"><b>责任落实部门 / 单位</b></div><input class="dm-input" id="govUnit" placeholder="例：市住建局" value="${esc(b.unit)}"></div>
-    <div><div class="dc-lab"><b>责任人</b></div><input class="dm-input" id="govOwner" placeholder="例：张三" value="${esc(b.owner)}"></div>
-    <div><div class="dc-lab"><b>时限</b></div><input class="dm-input" id="govDue" type="date" value="${esc(b.due)}"></div>
-    <button class="mini dc-go" id="dcGenGov">套用红头 · 生成公文</button>
-    <div class="dc-tip">按政府公文红头格式排版：红色机关名 + 文号 + 红色分隔线，正文仿宋风格，可直接打印。</div>`;
+    <div><div class="dc-lab"><b>发文机关</b><span>红头那一行</span></div><input class="dm-input" id="govIssuer" placeholder="例：溧阳市人民政府办公室" value="${esc(b.issuer)}"></div>
+    <div><div class="dc-lab"><b>文号</b><span>留空则不代编</span></div><input class="dm-input" id="govNo" placeholder="按发文登记簿取号，例：溧政办通〔2026〕12 号" value="${esc(b.no)}"></div>
+    <div><div class="dc-lab"><b>主送机关</b><span>顶格排</span></div><textarea class="dc-up-text" id="govTo" rows="2" placeholder="例：各镇（区）人民政府，市各委办局、市各直属单位：">${esc(b.addressee)}</textarea></div>
+    <div><div class="dc-lab"><b>成文日期</b><span>签发日由领导定</span></div><input class="dm-input" id="govDate" type="date" value="${esc(b.date)}"></div>
+    <button class="mini dc-go" id="dcGenGov">按台账生成通报</button>
+    <div class="dc-tip">正文取督办台账：在办/逾期/临期/停滞统计、逐项状态、分单位办理情况，每行带台账编号；文号与日期只排版，系统不代编。</div>`;
 }
 
 /* 请示 / 通知：要素 + 事实锚点。
@@ -11103,10 +11137,16 @@ function dcBindSide() {
     if (el) el.oninput = () => { key.split(".").reduce((o, k, i, a) => (i === a.length - 1 ? (o[k] = el.value) : o[k]), DC); };
   };
   bind("#dcUpText", "upText");
-  bind("#govTask", "bulletin.task");
-  bind("#govUnit", "bulletin.unit");
-  bind("#govOwner", "bulletin.owner");
-  bind("#govDue", "bulletin.due");
+  // 版头四件：写进状态，同时把纸面那一行就地改掉（不重绘整张纸，滚动位置不跳）。
+  // 日期框在部分浏览器里只发 change 不发 input，两个都挂上。
+  [["#govIssuer", "issuer"], ["#govNo", "no"], ["#govTo", "addressee"], ["#govDate", "date"]]
+    .forEach(([id, key]) => {
+      const el = $(id);
+      if (!el) return;
+      const sync = () => { DC.bulletin[key] = el.value; dcSyncBulletinPaper(); };
+      el.oninput = sync;
+      el.onchange = sync;
+    });
 
   // 文种要素：一律写进 DC.ws，切文种再切回来东西还在
   [["#wsSubject", "ws.subject"], ["#wsBasis", "ws.basis"], ["#wsTo", "ws.to"],
@@ -11209,8 +11249,9 @@ function dcTools() {
   // 栏位决定看到哪一份纸面：红头栏位下汇报的「N 节 · 期次」不属于当前纸面
   const onGov = DC.tab === "bulletin";
   const ws = onGov && DC.ws.kind !== "bulletin" ? DC.wsDoc : null;
-  const d = onGov ? null : DC.doc;
-  const ready = !!(d || DC.gov || ws);
+  // 督办通报同样是服务端装配结果，只是存在 DC.bDoc 里（和汇报分开，切栏位不串纸）
+  const d = onGov ? (DC.ws.kind === "bulletin" ? DC.bDoc : null) : DC.doc;
+  const ready = !!(d || ws);
 
   let badge = "";
   if (ws) {
@@ -11223,15 +11264,12 @@ function dcTools() {
     badge = d.model && d.model.source === "model"
       ? `<span class="mbadge ok">「下一步」由模型撰写</span>`
       : `<span class="mbadge warn">按台账事实生成</span>`;
-  } else if (DC.gov) {
-    badge = `<span class="mbadge ok">红头公文 · 已按公文格式排版</span>`;
   }
 
   const evCount = d ? (d.blocks || []).reduce((n, b) => n + ((b.evidence || []).length), 0) : 0;
   let state = "尚未生成";
   if (ws) state = `${esc(ws.doc.kind_label)} · ${esc(ws.doc.no)} · ${esc(ws.meta.date_text)}`;
   else if (d) state = `${d.blocks.length} 节 · ${esc(d.meta.period_label)} · ${esc(d.meta.generated_at)}`;
-  else if (DC.gov) state = `督办通报 · ${esc(DC.gov.no)}`;
   // 红头栏位纸上摆的是样例：工具栏必须跟着说实话，否则「满纸公文 + 尚未生成」自相矛盾
   else if (onGov) state = "示例稿 · 尚未生成";
 
@@ -11245,7 +11283,7 @@ function dcTools() {
     <button class="mini" id="dcDown" ${ready ? "" : "disabled"}>下载 .md</button>
     <button class="mini" id="dcDocx" ${ready ? "" : "disabled"}>下载 .docx</button>
     <button class="mini" id="dcPrint" ${ready ? "" : "disabled"}>打印</button>
-    ${DC.busy && !onGov ? `<span class="dt-state">生成中…</span>` : ""}
+    ${DC.busy ? `<span class="dt-state">生成中…</span>` : ""}
     ${DC.wsBusy ? `<span class="dt-state">装配中…</span>` : ""}
   `;
 }
@@ -11254,11 +11292,9 @@ function dcActiveMarkdown() {
   // 复制/下载跟着当前栏位走：红头栏位下不能把汇报的 Markdown 复制出去
   if (DC.tab === "bulletin") {
     if (DC.ws.kind !== "bulletin") return DC.wsDoc ? DC.wsDoc.markdown : "";
-    return DC.gov ? DC.gov.md : "";
+    return DC.bDoc ? DC.bDoc.markdown : "";
   }
-  if (DC.doc && DC.doc.markdown) return DC.doc.markdown;
-  if (DC.gov) return DC.gov.md;
-  return "";
+  return (DC.doc && DC.doc.markdown) || "";
 }
 
 function dcTable(cols, rows, cell, widths) {
@@ -11381,17 +11417,17 @@ function dcEvToggleAll() {
 function dcRenderPaper() {
   const p = $("#dcPaper"), d = DC.doc;
   // 红头栏位只画红头。切到督办通报后，汇报/落实那边迟到的结果不能再往纸上画 ——
-  // 否则用户填着四要素，纸面自己跳回「溧阳市工作汇报」。
+  // 否则用户填着版头，纸面自己跳回「溧阳市工作汇报」。
   if (DC.tab === "bulletin") {
-    // 文种决定画哪一份：请示/通知有服务端装配结果，督办通报只有本地套红那一份
+    // 文种决定画哪一份：请示/通知 → 文种稿；督办通报 → 台账装配的红头稿
     if (DC.ws.kind !== "bulletin" && DC.wsDoc) return dcRenderWsPaper();
-    if (DC.ws.kind === "bulletin" && DC.gov) return dcRenderBulletinPaper();
+    if (DC.ws.kind === "bulletin" && DC.bDoc) return dcRenderBulletinPaper();
     // 一份都还没有：摆当前文种的样例，别让右侧空成一句话
     return dcRenderGovSample();
   }
   if (!d) {
     p.className = "doc-paper blank";
-    p.textContent = DC.gov ? "" : "左侧挑一个写作助手：工作汇报选期次、会议落实选会议、督办通报填要素套红头。";
+    p.textContent = "左侧挑一个写作助手：工作汇报选期次、会议落实选会议、督办通报按台账装配。";
     return;
   }
   p.className = "doc-paper";
@@ -11455,8 +11491,9 @@ async function dcReview() {
   // 两种纸面两种审法：材料回查台账和口径表（briefdoc/review），
   // 文种稿没有指标章节，查的是要素齐不齐、体例对不对（wenshu/review）。
   // 共用同一个侧栏，是因为用户关心的是「这份东西现在能不能签」，不是走哪条接口。
-  const ws = DC.tab === "bulletin" && DC.ws.kind !== "bulletin" ? DC.wsDoc : null;
-  const d = DC.doc;
+  const onGov = DC.tab === "bulletin";
+  const ws = onGov && DC.ws.kind !== "bulletin" ? DC.wsDoc : null;
+  const d = onGov ? (DC.ws.kind === "bulletin" ? DC.bDoc : null) : DC.doc;
   if (!ws && !d) return;
   const btn = $("#dcReviewBtn");
   if (btn) { btn.disabled = true; btn.textContent = "审校中…"; }
@@ -11620,6 +11657,16 @@ async function openDocModal() {
       DC.pid = pid;
       DC.cfg = dcDefaults(d);
       DC.doc = null;
+      DC.bDoc = null;   // 换身份就是换口径：上一份通报是别人的账，不能留在纸上
+      // 红头通报的版头默认值：机关名 / 主送 / 今天。文号永远从空开始——
+      // 它是登记簿里的序号，不能跟着上次填的值继续用。
+      const bp = d.bulletin || {};
+      DC.bulletin = {
+        issuer: DC.bulletin.issuer || bp.issuer || "",
+        addressee: DC.bulletin.addressee || bp.addressee || "",
+        no: "",
+        date: bp.date_iso || "",
+      };
     } catch (e) {
       toast(e.message);
       return;
@@ -11676,13 +11723,12 @@ function dcDownload() {
   // 文件名跟着当前栏位走：红头栏位下不能叫「工作汇报」，请示也不能叫「督办通报」
   const onGov = DC.tab === "bulletin";
   const ws = onGov && DC.ws.kind !== "bulletin" ? DC.wsDoc : null;
-  const d = onGov ? null : DC.doc;
+  const d = onGov ? (DC.ws.kind === "bulletin" ? DC.bDoc : null) : DC.doc;
   const md = dcActiveMarkdown();
   if (!md) return;
   const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
   const a = document.createElement("a");
-  const day = ((d && d.meta.generated_at) || (ws && ws.meta.generated_at)
-    || (DC.gov && DC.gov.dateText) || "").slice(0, 10) || "draft";
+  const day = ((d && d.meta.generated_at) || (ws && ws.meta.generated_at) || "").slice(0, 10) || "draft";
   a.href = URL.createObjectURL(blob);
   a.download = d || ws ? `${(d || ws).meta.title}-${day}.md` : `督办通报-${day}.md`;
   document.body.appendChild(a);
@@ -11694,8 +11740,9 @@ function dcDownload() {
 }
 
 /* 导出 .docx：排版交给服务端，前端不拼 XML。
-   两个来源：① 纸面上的材料——把服务端刚算出来的 meta/blocks 原样回灌，
-   保证文件与屏幕一字不差；② 红头公文——事实来自左侧表单，字段一一对应。 */
+   三个来源都走「纸面回灌」：把服务端刚算出来的 meta/blocks 原样送回去排版，
+   保证文件与屏幕一字不差。红头通报的版头（机关 / 文号 / 主送 / 日期）在 meta.paper 里，
+   是左侧表单的值，不是重新装配出来的。 */
 async function dcDownloadDocx() {
   const btn = $("#dcDocx");
   const label = btn ? btn.textContent : "";
@@ -11705,15 +11752,11 @@ async function dcDownloadDocx() {
     if (DC.tab === "bulletin" && DC.ws.kind !== "bulletin") {
       const w = DC.wsDoc;
       if (!w) throw new Error("先点「装配文稿」");
-      // 纸面回灌：服务端刚排好的那份 doc 原样送回来排版，不重新装配
       payload = { meta: w.meta, doc: w.doc };
     } else if (DC.tab === "bulletin") {
-      const g = DC.gov;
-      if (!g) throw new Error("先点「套用红头 · 生成公文」");
-      payload = { source: "bulletin", fields: {
-        task: g.task, unit: g.unit, owner: g.owner,
-        due_text: g.dueText, no: g.no, date_text: g.dateText,
-      } };
+      const d = DC.bDoc;
+      if (!d) throw new Error("先点「按台账生成通报」");
+      payload = { meta: d.meta, blocks: d.blocks };
     } else {
       const d = DC.doc;
       if (!d || !d.blocks) throw new Error("还没有可导出的材料");
@@ -11756,7 +11799,7 @@ $("#dcSide").onclick = (e) => {
     DC.tab = id;
     if (id === "report") { DC.cfg.kind = "report"; dcRenderSide(); return dcGenerate(); }
     if (id === "minutes") { DC.cfg.kind = "minutes"; dcRenderSide(); return dcGenerate(); }
-    // bulletin：不请求服务器，纸面停在红头公文或待填提示。
+    // bulletin：纸面停在上一份通报或样例，要新的点「按台账生成通报」。
     // 先作废在飞的汇报/落实请求 —— 否则几秒后它落地时会把纸面抢回「工作汇报」，
     // 用户看到的就是「刚点督办通报，界面自己跳走了」。
     DC.seq += 1;
@@ -11775,7 +11818,7 @@ $("#dcSide").onclick = (e) => {
   if (e.target.id === "dcGenGov") return dcGenerateBulletin();
   if (e.target.id === "dcGenWs") return dcGenerateWs();
 
-  // 切文种：通报是本地套红，请示/通知走服务端装配，切过去要顺手把选项取回来
+  // 切文种：三个文种都走服务端装配，只是取数不同（通报取台账、请示/通知取勾选锚点）
   const kindBtn = e.target.closest("[data-wskind]");
   if (kindBtn) {
     const id = kindBtn.dataset.wskind;
@@ -11785,7 +11828,6 @@ $("#dcSide").onclick = (e) => {
     // 右边还是那份请示，用户会以为系统串了
     DC.wsDoc = null;
     dcDropReview();
-    if (id !== "bulletin") DC.gov = null;
     dcRenderSide(); dcRenderPaper(); dcTools();
     if (id !== "bulletin" && !DC.wsOpt) dcLoadWsOpt().then(() => { if (DC.tab === "bulletin") dcRenderSide(); });
     return;
@@ -11878,49 +11920,91 @@ $("#dcReview").onclick = (e) => {
 $("#dcClose").onclick = closeDocModal;
 $("#docModal").onclick = (e) => { if (e.target.id === "docModal") closeDocModal(); };
 
-/* ---------- V3 督办通报：红头公文 ----------
-   要素齐了就能排：红色机关名 + 文号 + 红色分隔线 + 仿宋正文 + 落款。
-   纯前端排版，不请求服务器 —— 通报的事实（任务、单位、责任人、时限）
-   全部来自用户刚填的表单，没有第二个数据源。 */
-function dcGenerateBulletin() {
+/* ---------- V3 督办通报：红头公文（正文取台账） ----------
+   红头只是版式，正文是事实：在办/逾期/临期/停滞统计、逐项状态、分单位办理情况，
+   全部由 core/briefdoc.py 从台账算出来，每行带台账编号。前端只做三件事：
+   收版头（机关名 / 文号 / 主送 / 日期）、把服务端结果画成红头纸、把同一份
+   meta+blocks 回灌给 /api/briefdoc/docx。
+
+   **不编文号、不编事实、不写套话。** 以前这里手打四要素 + 自动流水号 + 写死
+   「高度重视、挂图作战」，既和 README「系统不编文号」对不上，也和自家套话闸
+   （core/wenshu.py）对不上；那份通报看着像公文，其实每一句都追不回去。 */
+
+function dcCnDate(iso) {
+  const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) {
+    const t = new Date();
+    return `${t.getFullYear()}年${t.getMonth() + 1}月${t.getDate()}日`;
+  }
+  return `${m[1]}年${Number(m[2])}月${Number(m[3])}日`;
+}
+
+function dcBulletinNo() {
+  // 文号留空时纸面写占位，不替人编号：序号在发文登记簿里，系统没有这本簿子
+  const y = String(DC.bulletin.date || "").slice(0, 4) || String(new Date().getFullYear());
+  return `〔${y}〕___号`;
+}
+
+/* 版头就地改：只换纸面上那几行，不重绘整张纸（重绘会把滚动打回顶部）。
+   顺带把 meta.paper 同步好——导出时回灌的是它，不重新装配。 */
+function dcSyncBulletinPaper() {
   const b = DC.bulletin;
-  b.task = ($("#govTask") && $("#govTask").value || "").trim();
-  b.unit = ($("#govUnit") && $("#govUnit").value || "").trim();
-  b.owner = ($("#govOwner") && $("#govOwner").value || "").trim();
-  b.due = ($("#govDue") && $("#govDue").value || "").trim();
-  if (!b.task) return toast("请填写任务 / 事项");
-  if (!b.unit) return toast("请填写责任落实部门 / 单位");
-  const taskTitle = b.task.replace(/\s+/g, " ").slice(0, 60);
-  const dueText = b.due
-    ? `${b.due.slice(0, 4)}年${Number(b.due.slice(5, 7))}月${Number(b.due.slice(8, 10))}日`
-    : "____年__月__日";
-  const t = new Date();
-  const dateText = `${t.getFullYear()}年${t.getMonth() + 1}月${t.getDate()}日`;
-  const no = `溧政办通〔${t.getFullYear()}〕${String(DC.govNo).padStart(2, "0")} 号`;
-  DC.govNo += 1;
-  DC.gov = { task: taskTitle, unit: b.unit, owner: b.owner, dueText, no, dateText,
-    md: [
-      "溧阳市人民政府办公室",
-      no,
-      "",
-      `关于${taskTitle}的督办通报`,
-      "",
-      "各镇（区）人民政府，市各委办局、市各直属单位：",
-      "",
-      `为推动重点工作落地见效，现将「${taskTitle}」督办事项及要求通报如下：`,
-      "",
-      `一、督办事项。${taskTitle}。`,
-      `二、责任与时限。责任落实部门（单位）：${b.unit}；责任人：${b.owner || "待明确"}；办结时限：${dueText}。`,
-      `三、工作要求。请${b.unit}高度重视，对照时限倒排工期、挂图作战，每周五前将进展情况报市政府办公室；对推进不力、进度滞后的，将予以通报批评。`,
-      "",
-      "溧阳市人民政府办公室",
-      dateText,
-    ].join("\n") };
-  DC.doc = null; // 红头版与服务器版互斥：纸面同一时间只显示一份
-  dcDropReview();
-  dcRenderBulletinPaper();
+  if (!DC.bDoc) return;
+  const p = $("#dcPaper");
+  const paper = DC.bDoc.meta.paper || (DC.bDoc.meta.paper = {});
+  paper.issuer = b.issuer;
+  paper.addressee = b.addressee;
+  paper.doc_no = b.no;
+  paper.date_text = dcCnDate(b.date);
+  const org = p.querySelector(".gov-org");
+  if (org) org.textContent = b.issuer || "（发文机关未填）";
+  const no = p.querySelector(".gov-no");
+  if (no) no.textContent = b.no || dcBulletinNo();
+  const to = p.querySelector(".gov-to");
+  if (to) to.textContent = b.addressee || "";
+  const sign = p.querySelector(".gov-sign");
+  if (sign) sign.innerHTML = `${esc(b.issuer)}<br>${esc(dcCnDate(b.date))}`;
+  // 「文号未填」这条提示是装配时给的；人填上就该消失，不必重跑一次
+  if (b.no) {
+    [...p.querySelectorAll(".gov-warn")].forEach((w) => {
+      if ((w.textContent || "").includes("文号")) w.remove();
+    });
+  }
   dcTools();
-  toast(`已按红头公文生成，文号 ${no}`);
+}
+
+async function dcGenerateBulletin() {
+  const seq = ++DC.seq;
+  DC.busy = true;
+  dcTools();
+  try {
+    // use_model:false —— 通报的要求段必须可复现，不让模型改写
+    const d = await dcPost({ kind: "bulletin", use_model: false });
+    if (seq !== DC.seq) return;
+    if (!d || !d.ok || !d.blocks) throw new Error((d && d.error) || "通报装配失败");
+    // 版头取左侧表单；表单没填过就用服务端默认（机关名、主送、今天）
+    const base = d.meta.paper || {};
+    d.meta.paper = {
+      issuer: DC.bulletin.issuer || base.issuer || "",
+      addressee: DC.bulletin.addressee || base.addressee || "",
+      doc_no: DC.bulletin.no || "",
+      date_text: dcCnDate(DC.bulletin.date || base.date_iso || ""),
+    };
+    DC.bDoc = d;
+    DC.busy = false;
+    dcDropReview();
+    dcRenderBulletinPaper();
+    dcTools();
+    const st = d.blocks.find((x) => x.id === "oversight");
+    toast(st ? `已按台账装配：${st["lead"]}` : "通报已装配");
+  } catch (e) {
+    if (seq === DC.seq) toast(e.message);
+  } finally {
+    if (seq === DC.seq) {
+      DC.busy = false;
+      dcTools();
+    }
+  }
 }
 
 /* 装配一份请示 / 通知。前端只交要素和勾选的编号，事实句由服务端按编号重取。 */
@@ -11962,9 +12046,9 @@ async function dcGenerateWs() {
     const d = await res.json();
     if (!res.ok || !d.ok) throw new Error(d.error || "装配失败");
     DC.wsDoc = d;
-    // 三份纸面互斥：同一时间只显示刚生成的这一份
+    // 纸面互斥：同一时间只显示刚生成的这一份。红头通报那一份留着（DC.bDoc），
+    // 切回「督办通报」还是它——不是两份纸，是两个栏位各自的那一份。
     DC.doc = null;
-    DC.gov = null;
     dcDropReview();
     dcRenderPaper();
     if (d.warnings && d.warnings.length) toast(d.warnings[0]);
@@ -12010,23 +12094,22 @@ function dcRenderWsPaper() {
    也没法判断这功能值不值得填。这里按当前文种摆一份完整样例：版式是真的，
    文字是示例，顶上一条虚线写着「样例」。
 
-   样例只画进 #dcPaper，不写进 DC.gov / DC.wsDoc —— 复制、下载、审校读的都是
+   样例只画进 #dcPaper，不写进 DC.bDoc / DC.wsDoc —— 复制、下载、审校读的都是
    状态而不是 DOM，所以不会把样例当成自己的公文导出去。 */
 const DC_GOV_SAMPLE = {
   bulletin: {
     org: "溧阳市人民政府办公室",
-    no: "溧政办通〔2026〕12 号",
-    title: "关于 2026 年重点民生实事票决项目推进情况的督办通报",
-    to: "各镇（街道）人民政府（办事处），市各委办局、市各直属单位：",
+    // 样例也不写一个像真的流水号：那正是这次要撤掉的东西
+    no: "〔2026〕___号",
+    title: "关于重点工作督办情况的通报",
+    to: "各镇（区）人民政府，市各委办局、市各直属单位：",
     paras: [
-      "11 月 25 日，市人大常委会视察 2026 年重点民生实事票决项目实施情况后指出，要全力做好扫尾攻坚，紧盯剩余项目时序节点，确保年度目标任务顺利完成。现将有关督办事项通报如下：",
-      "<b>一、督办事项。</b>全溧护育工程 41 个「爱心暖托班」、全溧颐养工程 4000 人次老年人智能技术培训、全溧安居工程三和王家村城中村环境综合整治尚未完成，须在年内收口。",
-      "<b>二、责任与时限。</b>责任落实部门（单位）：市民政局、市住建局、团市委；办结时限：2026 年 12 月 31 日。",
-      "<b>三、工作要求。</b>请各责任单位对照时限倒排工期，每周五前将进展情况报市政府办公室；对推进不力、进度滞后的，将予以通报批评。",
+      "<b>一、重点工作推进情况。</b>台账共 12 项，在办 11 项，已办结 1 项；其中逾期 6 项、3 日内到期 2 项、超 7 天未报进展 3 项。明细按风险排序，每项带台账编号与责任单位。",
+      "<b>二、工作要求。</b>对逾期 6 项逐项督办，要求责任单位说明原因并重新明确办结时间；2 项将在 3 天内到期，提前介入，避免到期才算账；3 项超过 7 天没有报进展，按周通报到责任单位。",
     ],
     tail: "",
     cc: "",
-    tip: "样例 · 文号为样例；事项取自 11-25 市人大常委会视察通报。填好左侧四项要素点「套用红头 · 生成公文」，纸面就换成你的公文",
+    tip: "样例 · 版式是真实的，数字是示例；点「按台账生成通报」后，正文换成你手上这份台账的统计与明细。文号按发文登记簿填，系统不代编",
   },
   qingshi: {
     org: "溧阳市教育局",
@@ -12081,21 +12164,33 @@ function dcRenderGovSample() {
 }
 
 function dcRenderBulletinPaper() {
-  const g = DC.gov;
-  if (!g) return;
+  const d = DC.bDoc;
+  if (!d) return;
   const p = $("#dcPaper");
+  const paper = d.meta.paper || {};
+  const issuer = paper.issuer || "（发文机关未填）";
+  const no = paper.doc_no || dcBulletinNo();
+  const to = paper.addressee || "";
+  const dateText = paper.date_text || dcCnDate(DC.bulletin.date);
+  // 人已经把文号填上了，就不要再挂着「文号未填」那条提示
+  const warns = (d.warnings || []).filter((w) => !(paper.doc_no && w.includes("文号")))
+    .map((w) => `<div class="gov-warn">${esc(w)}</div>`).join("");
+  const mock = d.meta.mock
+    ? `<div class="gov-mock">演示数据：本通报取内置样例台账，未接入真实数据源，不可用于对外报送。</div>`
+    : "";
   p.className = "doc-paper gov";
   p.innerHTML = `
-    <div class="gov-org">溧阳市人民政府办公室</div>
-    <div class="gov-no">${esc(g.no)}</div>
+    <div class="gov-org">${esc(issuer)}</div>
+    <div class="gov-no">${esc(no)}</div>
     <div class="gov-line"></div>
-    <h1 class="gov-title">关于${esc(g.task)}的督办通报</h1>
-    <p class="gov-p gov-to">各镇（区）人民政府，市各委办局、市各直属单位：</p>
-    <p class="gov-p">为推动重点工作落地见效，现将「${esc(g.task)}」督办事项及要求通报如下：</p>
-    <p class="gov-p"><b>一、督办事项。</b>${esc(g.task)}。</p>
-    <p class="gov-p"><b>二、责任与时限。</b>责任落实部门（单位）：${esc(g.unit)}；责任人：${esc(g.owner || "待明确")}；办结时限：${esc(g.dueText)}。</p>
-    <p class="gov-p"><b>三、工作要求。</b>请${esc(g.unit)}高度重视，对照时限倒排工期、挂图作战，每周五前将进展情况报市政府办公室；对推进不力、进度滞后的，将予以通报批评。</p>
-    <div class="gov-sign">溧阳市人民政府办公室<br>${esc(g.dateText)}</div>`;
+    <h1 class="gov-title">${esc(d.meta.title)}</h1>
+    <div class="gov-sub">${esc(d.meta.period_label)}　｜　范围：${esc(d.meta.scope_text)}</div>
+    ${mock}${warns}
+    <p class="gov-p gov-to">${esc(to)}</p>
+    ${d.blocks.map(dcBlock).join("")}
+    <div class="gov-sign">${esc(issuer)}<br>${esc(dateText)}</div>
+    <div class="dp-foot">${esc(d.meta.city)}　${esc(d.meta.person.name)}　${esc(d.meta.generated_at)} 生成</div>`;
+  $("#dcWrap").scrollTop = 0;
 }
 
 

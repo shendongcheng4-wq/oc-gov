@@ -294,6 +294,12 @@ def _oversight_block(ctx: dict[str, Any]) -> dict[str, Any] | None:
     else:
         stats_rows.append({"label": "按期办结率", "value": "—（暂无已办结事项）"})
 
+    note = f"统计范围：{ctx['scope_text']}。风险等级、天数、按期率均由台账状态机判定，不是模型估算。"
+    if len(rows) < len(pool):
+        # 通报只列前 8 条（MAX_ROWS），剩下的必须说出来是哪一类，
+        # 否则「在办 15 项」配一张 8 行的表，读的人会以为另外 7 项没了。
+        note += f"明细按风险排序只列前 {len(rows)} 项，其余 {len(pool) - len(rows)} 项见督办台账。"
+
     block: dict[str, Any] = {
         "id": "oversight",
         "title": SECTIONS["oversight"],
@@ -301,7 +307,7 @@ def _oversight_block(ctx: dict[str, Any]) -> dict[str, Any] | None:
         "kind": "oversight",
         "stats": stats_rows,
         "rows": rows,
-        "note": f"统计范围：{ctx['scope_text']}。风险等级、天数、按期率均由台账状态机判定，不是模型估算。",
+        "note": note,
     }
 
     if ctx["kind"] == "bulletin" and st["by_assignee"]:
@@ -401,6 +407,32 @@ def _cn_date(d: date) -> str:
     """公文里的日期写「2026年11月7日」。ISO 写法（2026-11-07）是给机器看的，
     写进正文会显得是直接贴了数据库字段——审校也会把它挑出来。"""
     return f"{d.year}年{d.month}月{d.day}日"
+
+
+# 红头通报的版头四件：发文机关、文号、主送机关、成文日期。
+#
+# 这四样以前是前端手填，现在仍然由人填——区别在于**文号默认空**，纸面显示
+# 「〔2026〕___号」。发文序号取决于本年度发文登记簿发到第几号，系统里没有
+# 这本簿子，编出来的号一定是错的（与 core/wenshu.py 同一条口径）。
+# 通报本身只管「台账此刻是什么样」，版头字段不进事实、也不参与统计。
+BULLETIN_ISSUER = f"{CITY}人民政府办公室"
+BULLETIN_ADDRESSEE = "各镇（区）人民政府，市各委办局、市各直属单位："
+
+
+def bulletin_paper(today: date | None = None) -> dict[str, str]:
+    """红头通报的版头默认值。文号刻意留空，由人从登记簿取号后填。
+
+    `date_iso` 给前端的日期控件用（`<input type="date">` 只认 ISO），
+    `date_text` 是纸面上的「2026年12月12日」。两个都回传，不在前端做字符串解析。
+    """
+    d = today or date.today()
+    return {
+        "issuer": BULLETIN_ISSUER,
+        "addressee": BULLETIN_ADDRESSEE,
+        "doc_no": "",
+        "date_text": _cn_date(d),
+        "date_iso": d.isoformat(),
+    }
 
 
 def _pending_block(ctx: dict[str, Any]) -> dict[str, Any] | None:
@@ -527,7 +559,18 @@ def _enrich_next(blocks: list[dict[str, Any]], ctx: dict[str, Any], *, use_model
 def _markdown(meta: dict[str, Any], blocks: list[dict[str, Any]]) -> str:
     L: list[str] = [f"# {meta['title']}", ""]
     mt = meta.get("meeting")
-    if mt:
+    paper = meta.get("paper") if isinstance(meta.get("paper"), dict) else None
+    if paper:
+        # 红头通报：版头三件跟纸面走，导出物和屏幕上看到的是同一份。
+        year = str(meta.get("as_of") or "")[:4]
+        L.append(f"**发文机关**：{paper.get('issuer') or ''}")
+        L.append("")
+        L.append(f"**文号**：{paper.get('doc_no') or f'〔{year}〕___号（待填）'}")
+        L.append("")
+        L.append(f"**主送**：{paper.get('addressee') or ''}")
+        L.append("")
+        L.append(f"**{meta['period_label']}**　　**范围**：{meta['scope_text']}　　**生成时间**：{meta['generated_at']}")
+    elif mt:
         L.append(f"**会议**：{mt['title']}（{mt.get('held_at') or '时间待定'}）　　**范围**：{meta['scope_text']}　　**生成时间**：{meta['generated_at']}")
         L.append(f"**指标期次**：{meta['period_label']}")
     else:
@@ -605,9 +648,16 @@ def _markdown(meta: dict[str, Any], blocks: list[dict[str, Any]]) -> str:
             L.append(f"- {s['department']}　{s['report']}　{s['published_at']} 披露")
         L.append("")
 
+    if paper:
+        # 落款贴在最末，和纸面一致：复制出去的那一份也要知道谁发的、哪天发的
+        L.extend(["", paper.get("issuer") or "", paper.get("date_text") or ""])
+
     # 显式标识（GB 45438—2025）：Markdown 出口同样要带。这份文件被转成 PDF、
-    # 贴进邮件、传进群里之后，除了这行字没有别的地方还留得住「这是 AI 排的」
-    L.extend(["---", "", f"> {dg.AIGC_TEXT}", ""])
+    # 贴进邮件、传进群里之后，除了这行字没有别的地方还留得住「这是 AI 排的」。
+    # 通篇由台账事实按规则拼、没有模型参与的（红头通报默认就是），不标 ——
+    # 标上去反而成了不实（同 docxgen 的 aigc=False 口径）。
+    if meta.get("aigc", True):
+        L.extend(["", "---", "", f"> {dg.AIGC_TEXT}", ""])
 
     return "\n".join(L).rstrip() + "\n"
 
@@ -662,6 +712,8 @@ def options(pid: str | None = None) -> dict[str, Any]:
             {"id": m["id"], "title": m["title"], "held_at": m["held_at"], "host": m["host"]}
             for m in list_meetings()
         ],
+        # 红头通报的版头默认值。前端据此初始化输入框，""=文号留空由人补。
+        "bulletin": bulletin_paper(),
         "max_metrics": MAX_METRICS,
         "mock": True,
     }
@@ -686,37 +738,44 @@ def compose(
     # 期次：只能取已披露的。传了未披露的期次就退回最新一期，并在 warnings 里说清楚
     available = md.available_periods(today)
     warnings: list[str] = []
-    if not available:
-        return {"ok": False, "error": "no_disclosed_period"}
-    if period and period not in available:
-        warnings.append(f"所选期次 {period} 尚未到披露日，已改取 {available[-1]}。")
-        period = None
-    # 不指定期次时，取「所有选中指标都答得出」的最近一期。以前取 available[-1]，
-    # 而真数只到 1—9 月，于是表头写「1—10 月」、GDP 那行却查不到当期值 ——
-    # 审校当场判它没有出处。期次是材料的地基，不能让某一行落在没有数的月份上。
-    if not period:
-        # codes 为 None 是「按关注列表默认选」，所以算共同期次时也要用那份默认，
-        # 否则会挑出一个默认指标查不到数的月份。
-        period = _common_period(
-            list(codes) if codes is not None else list(person["watch"]), available, today
-        )
-    # 显式选了一个「指标查不到当期值」的期次（真数还没接到那个月）：同样退到
-    # 共同可得期。不听用户的会让他拿到一份表头好看、某几行没数的材料。
-    if codes:
-        short = [
-            c for c in codes
-            if c in md.METRICS and not md.query_metric(c, period, 1, today).get("ok")
-        ]
-        if short:
-            alt = _common_period(codes, available, today)
-            if alt and alt != period:
-                warnings.append(
-                    f"{period_label_of(period)}有指标查不到当期值（"
-                    + "、".join(md.METRICS[c]["name"] for c in short)
-                    + f"），已改取 {period_label_of(alt)}。"
-                )
-                period = alt
-    period_label = period_label_of(period)
+    if kind == "bulletin":
+        # 通报讲的是「台账此刻」，一个字都不用指标，所以不能被期次绑架。
+        # 以前这条路照样走下面的期次解析：没有已披露期次时，一份纯台账的通报
+        # 会被 "no_disclosed_period" 挡回去——它根本不需要那个数。
+        period = ""
+        period_label = f"截至 {_cn_date(today)}"
+    else:
+        if not available:
+            return {"ok": False, "error": "no_disclosed_period"}
+        if period and period not in available:
+            warnings.append(f"所选期次 {period} 尚未到披露日，已改取 {available[-1]}。")
+            period = None
+        # 不指定期次时，取「所有选中指标都答得出」的最近一期。以前取 available[-1]，
+        # 而真数只到 1—9 月，于是表头写「1—10 月」、GDP 那行却查不到当期值 ——
+        # 审校当场判它没有出处。期次是材料的地基，不能让某一行落在没有数的月份上。
+        if not period:
+            # codes 为 None 是「按关注列表默认选」，所以算共同期次时也要用那份默认，
+            # 否则会挑出一个默认指标查不到数的月份。
+            period = _common_period(
+                list(codes) if codes is not None else list(person["watch"]), available, today
+            )
+        # 显式选了一个「指标查不到当期值」的期次（真数还没接到那个月）：同样退到
+        # 共同可得期。不听用户的会让他拿到一份表头好看、某几行没数的材料。
+        if codes:
+            short = [
+                c for c in codes
+                if c in md.METRICS and not md.query_metric(c, period, 1, today).get("ok")
+            ]
+            if short:
+                alt = _common_period(codes, available, today)
+                if alt and alt != period:
+                    warnings.append(
+                        f"{period_label_of(period)}有指标查不到当期值（"
+                        + "、".join(md.METRICS[c]["name"] for c in short)
+                        + f"），已改取 {period_label_of(alt)}。"
+                    )
+                    period = alt
+        period_label = period_label_of(period)
 
     units, manual = schedule.scope_of(person)
     # 「含协办」要说出来：局长协办的项目会算进他的台账，不说清就会出现
@@ -769,6 +828,11 @@ def compose(
                 picked.append(code)
     else:
         picked = [c for c in person["watch"] if c in md.METRICS]
+    if kind == "bulletin":
+        # 通报不含指标章节，meta 里就不许再声明「用了这几项」：
+        # 审校会照着 metric_codes 去查期次，而通报根本没有期次（period 为空），
+        # 结果是一串「材料声明使用指标 X，但 期尚未披露」的硬错——声明本身就是假的。
+        picked = []
     picked = picked[:MAX_METRICS]
 
     all_items = ov.list_items()
@@ -833,6 +897,14 @@ def compose(
             }
         )
 
+    if kind == "bulletin":
+        nb = next((b for b in blocks if b["id"] == "next"), None)
+        if nb is not None:
+            # 公文里这一节叫「工作要求」：「建议」是给领导看的，不是发下去的。
+            # 默认也不让模型改写它——通报是要签发的，要求段必须可复现。
+            nb["title"] = "工作要求"
+            nb["note"] = "本节按台账事实生成，未调用模型。"
+
     for i, b in enumerate(blocks):
         b["no"] = _CN[i] if i < len(_CN) else str(i + 1)
 
@@ -843,11 +915,13 @@ def compose(
 
     model = _enrich_next(blocks, ctx, use_model=use_model) if any(b["id"] == "next" for b in blocks) else {"source": "rule", "note": "未选用「下一步」章节", "degraded": True}
 
-    titles = {"report": "工作汇报", "minutes": "会议落实材料", "bulletin": "重点工作督办通报"}
+    # 红头通报的标题不带市名：红头那一行已经是机关全称，标题再写一遍就成了
+    # 「溧阳市人民政府办公室 + 溧阳市重点工作督办通报」，一行信息说两遍。
+    titles = {"report": "工作汇报", "minutes": "会议落实材料", "bulletin": "关于重点工作督办情况的通报"}
     meta = {
         "kind": kind,
         "kind_label": preset["label"],
-        "title": f"{CITY}{titles[kind]}",
+        "title": f"{CITY}{titles[kind]}" if kind != "bulletin" else titles[kind],
         "subtitle": f"{period_label}　{scope_text}",
         "city": CITY,
         "person": {k: person[k] for k in ("id", "name", "post", "scope")},
@@ -859,7 +933,16 @@ def compose(
         # 实际用了哪些指标要回传：前端据此回显，否则「自动挑的」和「我挑的」分不清
         "metric_codes": picked,
         "mock": True,
+        # 是否含 AI 生成内容。通报的正文与要求段都由台账事实按规则拼出来，
+        # 只有模型真的改写了「工作要求」才算 AI 内容（GB 45438 的标识口径）。
+        "aigc": True if kind != "bulletin" else model.get("source") == "model",
     }
+    if kind == "bulletin":
+        # 版头三件是给人填的，不是事实：默认值随 meta 一起回传，前端改了就覆盖。
+        meta["paper"] = bulletin_paper(today)
+        meta["as_of"] = today.isoformat()
+        if not meta["paper"]["doc_no"]:
+            warnings.append("文号未填：请按发文登记簿的序号补填（系统不代为编号）。")
     if ev.get("items"):
         # 只带统计，不带明细：明细已经按节挂在 blocks 上，meta 再存一份就成了两处
         # 真相，改一处忘一处。前端用这个数画工具栏上的「依据 N 条」。
@@ -928,21 +1011,12 @@ def _meta_line(meta: dict[str, Any]) -> str:
             f"生成时间：{meta['generated_at']}")
 
 
-def to_docx(meta: dict[str, Any], blocks: list[dict[str, Any]]) -> bytes:
-    """把装配结果排成一份 docx。
+def _render_blocks(d: dg.Doc, blocks: list[dict[str, Any]]) -> None:
+    """把装配好的章节排进 docx。
 
-    数字、单位、台账编号都直接取 block 里的字段，和 Markdown 出口共用同一份数据 ——
-    两个出口如果各自从 ctx 里再取一遍数，迟早会出现「纸面 8.9、Word 里 8.5」。
+    材料与红头通报共用这一份：章节是数据，排版规则只允许有一处，
+    两个出口各写一遍，迟早会出现「屏幕上三节、Word 里两节」。
     """
-    d = dg.Doc(title=str(meta.get("title") or ""),
-               author=f"{meta.get('city') or ''}人民政府办公室")
-
-    d.title(str(meta.get("title") or ""))
-    d.para(_meta_line(meta), size=dg.SZ_5, align="center", indent=False, after=120)
-    if meta.get("mock"):
-        d.para("演示数据：本材料取自内置样例库，未接入真实数据源，不可用于对外报送。",
-               size=dg.SZ_5, color=_GRAY, align="center", indent=False, after=240)
-
     for b in blocks:
         # 一级标题用黑体三号，和正文同字号不同字体，这是公文里最省事的层级区分
         d.para(f"{b['no']}、{b['title']}", font=dg.FONT_HEI, indent=True,
@@ -1005,49 +1079,76 @@ def to_docx(meta: dict[str, Any], blocks: list[dict[str, Any]]) -> bytes:
             # 页脚注用小五灰字：它是给审稿人看的，不能长得像正文
             d.para(str(b["note"]), size=dg.SZ_5, color=_GRAY, indent=False, before=60)
 
+
+def _render_sources(d: dg.Doc, meta: dict[str, Any]) -> None:
     sources = meta.get("sources") or []
-    if sources:
-        d.blank(line=120)
-        d.para("资料来源", font=dg.FONT_HEI, before=120, keep_next=True)
-        for s in sources:
-            d.para(f"{s['department']}　{s['report']}　{s['published_at']} 披露",
-                   size=dg.SZ_S4)
+    if not sources:
+        return
+    d.blank(line=120)
+    d.para("资料来源", font=dg.FONT_HEI, before=120, keep_next=True)
+    for s in sources:
+        d.para(f"{s['department']}　{s['report']}　{s['published_at']} 披露",
+               size=dg.SZ_S4)
+
+
+def to_docx(meta: dict[str, Any], blocks: list[dict[str, Any]]) -> bytes:
+    """把装配结果排成一份 docx。
+
+    数字、单位、台账编号都直接取 block 里的字段，和 Markdown 出口共用同一份数据 ——
+    两个出口如果各自从 ctx 里再取一遍数，迟早会出现「纸面 8.9、Word 里 8.5」。
+    """
+    aigc = bool(meta.get("aigc", True))
+    if str(meta.get("kind") or "") == "bulletin":
+        return _bulletin_docx(meta, blocks, aigc=aigc)
+
+    d = dg.Doc(title=str(meta.get("title") or ""),
+               author=f"{meta.get('city') or ''}人民政府办公室",
+               aigc=aigc)
+
+    d.title(str(meta.get("title") or ""))
+    d.para(_meta_line(meta), size=dg.SZ_5, align="center", indent=False, after=120)
+    if meta.get("mock"):
+        d.para("演示数据：本材料取自内置样例库，未接入真实数据源，不可用于对外报送。",
+               size=dg.SZ_5, color=_GRAY, align="center", indent=False, after=240)
+
+    _render_blocks(d, blocks)
+    _render_sources(d, meta)
 
     return d.build()
 
 
-def bulletin_docx(fields: dict[str, Any]) -> bytes:
-    """红头督办通报。
+def _bulletin_docx(meta: dict[str, Any], blocks: list[dict[str, Any]], *, aigc: bool) -> bytes:
+    """红头通报：红头 + 文号 + 红线 + 标题 + 主送 + 章节 + 落款。
 
-    这条和各栏位的材料不同：它不是从台账装配的，事实全部来自用户填的那张表。
-    所以这里只做排版，不校验、不补全——补全就成了「系统替领导编了一件事」。
+    版头三件取 meta["paper"]，默认值由 `bulletin_paper()` 给，人可以改；
+    正文取 blocks —— 和屏幕上是用同一批数据排的，不再有第二套手填模板。
+    文号为空时排「〔年〕___号」占位，不替人编号（同 wenshu 的口径）。
     """
-    org = str(fields.get("org") or "溧阳市人民政府办公室").strip()
-    task = str(fields.get("task") or "").strip()
-    unit = str(fields.get("unit") or "").strip()
-    owner = str(fields.get("owner") or "").strip() or "待明确"
-    due_text = str(fields.get("due_text") or "").strip() or "____年__月__日"
-    no = str(fields.get("no") or "").strip()
-    date_text = str(fields.get("date_text") or "").strip()
-    addressee = str(fields.get("addressee") or "各镇（区）人民政府，市各委办局、市各直属单位：").strip()
-    title = f"关于{task}的督办通报"
+    paper = meta.get("paper") if isinstance(meta.get("paper"), dict) else {}
+    issuer = str(paper.get("issuer") or bulletin_paper()["issuer"])
+    addressee = str(paper.get("addressee") or "")
+    year = str(meta.get("as_of") or "")[:4] or str(_now().year)
+    no = str(paper.get("doc_no") or "") or f"〔{year}〕___号"
+    date_text = str(paper.get("date_text") or "") or _now().strftime("%Y年%m月%d日")
 
-    d = dg.Doc(title=title, author=org, aigc=False)
-    d.red_head(org)
-    if no:
-        d.para(no, align="center", indent=False, after=180)
+    d = dg.Doc(title=str(meta.get("title") or ""), author=issuer, aigc=aigc)
+    d.red_head(issuer)
+    d.para(no, align="center", indent=False, after=180)
     d.red_line()
-    d.title(title)
-    d.para(addressee, indent=False)
-    d.para(f"为推动重点工作落地见效，现将「{task}」督办事项及要求通报如下：")
-    d.para([("一、督办事项。", True), (f"{task}。", False)])
-    d.para([("二、责任与时限。", True),
-            (f"责任落实部门（单位）：{unit}；责任人：{owner}；办结时限：{due_text}。", False)])
-    d.para([("三、工作要求。", True),
-            (f"请{unit}高度重视，对照时限倒排工期、挂图作战，每周五前将进展情况报市政府办公室；"
-             "对推进不力、进度滞后的，将予以通报批评。", False)])
+    d.title(str(meta.get("title") or ""))
+    d.para(f"{meta.get('period_label') or ''}　范围：{meta.get('scope_text') or ''}",
+           size=dg.SZ_5, color=_GRAY, align="center", indent=False, after=160)
+    if meta.get("mock"):
+        d.para("演示数据：本通报取内置样例台账，未接入真实数据源，不可用于对外报送。",
+               size=dg.SZ_5, color=_GRAY, align="center", indent=False, after=200)
+    if addressee:
+        d.para(addressee, indent=False)
+
+    _render_blocks(d, blocks)
+    _render_sources(d, meta)
+
     d.blank()
-    d.right(org)
-    d.right(date_text or _now().strftime("%Y年%m月%d日"))
+    d.right(str(paper.get("issuer") or issuer))
+    d.right(date_text)
     return d.build()
 
