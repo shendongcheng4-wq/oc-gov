@@ -52,6 +52,7 @@ import math
 import re
 import secrets
 import sqlite3
+from contextlib import closing
 import struct
 import threading
 from datetime import date
@@ -336,11 +337,9 @@ def _empty() -> dict[str, Any]:
 
 
 def _state() -> dict[str, Any]:
-    raw = store.read(FILE)
+    raw = store.read_strict(FILE, _empty())
     if not isinstance(raw, dict) or not isinstance(raw.get("bases"), list):
-        raw = _empty()
-        store.write(FILE, raw)
-        return raw
+        raise ValueError("知识库目录结构异常")
     raw.setdefault("version", 1)
     raw.setdefault("bases", [])
     return raw
@@ -493,7 +492,6 @@ def set_validity(kb_id: str, doc_id: str, *, effective_from: Any = None,
                 for key in clear:
                     doc.pop(key, None)
                 got.update(doc)
-                _bump(base)
                 return cfg
         return cfg
 
@@ -582,7 +580,7 @@ class _Index:
         self._kb_id = kb_id
         self._path = INDEX_DIR / kb_id / "index.sqlite"
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS chunks (
@@ -628,7 +626,7 @@ class _Index:
                     json.dumps(meta, ensure_ascii=False, separators=(",", ":")),
                 )
             )
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
             conn.executemany(
                 "INSERT INTO chunks(chunk_id, doc_id, ordinal, text, embedding, meta_json) "
@@ -639,7 +637,7 @@ class _Index:
         _drop_index_cache(self._kb_id)
 
     def delete_doc(self, doc_id: str) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
         _drop_index_cache(self._kb_id)
 
@@ -664,7 +662,7 @@ class _Index:
         """
         if not vectors:
             return 0
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             n = 0
             for ordinal, vec in vectors.items():
                 blob = struct.pack(f"<{len(vec)}f", *[float(x) for x in vec])
@@ -746,7 +744,7 @@ def _all_chunks(kb_id: str) -> list[dict[str, Any]]:
     path = INDEX_DIR / kb_id / "index.sqlite"
     if not path.exists():
         return []
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn:
         rows = conn.execute("SELECT doc_id, ordinal, text, meta_json FROM chunks").fetchall()
     return [{"doc_id": d, "ordinal": o, "text": t, "meta": _load_meta(m)} for d, o, t, m in rows]
 
@@ -811,7 +809,14 @@ def reembed(kb_id: str = "", *, force: bool = False) -> dict[str, Any]:
             out["chunks"] += n
             changed = True
         if changed:
-            _bump(base)
+            embedded = {d["id"] for d in base["documents"] if d.get("embedded")}
+            with store.lock_for(FILE):
+                current = get_base(base["id"])
+                if current:
+                    for doc in current["documents"]:
+                        if doc["id"] in embedded:
+                            doc["embedded"] = True
+                    _bump(current)
         out["bases"].append(per)
     return out
 
@@ -839,6 +844,7 @@ def list_bases() -> list[dict[str, Any]]:
     return out
 
 
+@store.serialized(FILE)
 def create_base(
     name: str,
     description: str = "",
@@ -879,6 +885,7 @@ def create_base(
     return base
 
 
+@store.serialized(FILE)
 def ensure_base(
     name: str,
     description: str = "",
@@ -929,6 +936,7 @@ def get_base(kb_id: str) -> dict[str, Any] | None:
     return None
 
 
+@store.serialized(FILE)
 def update_base(
     kb_id: str,
     *,
@@ -974,6 +982,7 @@ def update_base(
     return _bump(upd)
 
 
+@store.serialized(FILE)
 def delete_base(kb_id: str) -> bool:
     state = _state()
     keep = [b for b in state["bases"] if b["id"] != kb_id]
@@ -1172,15 +1181,6 @@ def upload_document(
     doc_id = _new_id("doc")
     import time
 
-    # 落盘原文
-    path = _doc_path(kb_id, doc_id, name)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(content)
-
-    # 建索引
-    idx = _Index(kb_id)
-    idx.replace_doc_chunks(doc_id, chunks, vecs, metadata=metas if mode else None)
-
     doc = {
         "id": doc_id,
         "name": name,
@@ -1211,8 +1211,30 @@ def upload_document(
         # 页码表进控制面：阅读视图靠它把「命中位置」换算成「第几页」。
         # 12000 字上限下最多几十页，几百个整数，不值得另开一个文件。
         doc["pages"] = pages
-    base["documents"].append(doc)
-    _bump(base)
+    # 解析与向量化可并行。提交时重新校验最新目录，避免覆盖别人的上传或删除。
+    with store.lock_for(FILE):
+        current = get_base(kb_id)
+        if current is None:
+            raise LookupError("分类库不存在")
+        if len(current["documents"]) >= MAX_DOCS_PER_BASE:
+            raise ValueError(f"一个分类库最多 {MAX_DOCS_PER_BASE} 份文档")
+        path = _doc_path(kb_id, doc_id, name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        idx = _Index(kb_id)
+        indexed = False
+        try:
+            path.write_bytes(content)
+            idx.replace_doc_chunks(doc_id, chunks, vecs, metadata=metas if mode else None)
+            indexed = True
+            current["documents"].append(doc)
+            _bump(current)
+        except Exception:
+            try:
+                if indexed:
+                    idx.delete_doc(doc_id)
+            finally:
+                path.unlink(missing_ok=True)
+            raise
     return doc
 
 
@@ -1257,7 +1279,7 @@ def preview_chunks(kb_id: str, doc_id: str, limit: int = 3) -> list[str]:
     path = INDEX_DIR / kb_id / "index.sqlite"
     if not path.exists():
         return []
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn:
         rows = conn.execute(
             "SELECT text FROM chunks WHERE doc_id = ? ORDER BY ordinal LIMIT ?",
             (doc_id, max(1, int(limit))),
@@ -1281,7 +1303,7 @@ def preview_chunks_many(
     if not path.exists():
         return {}
     marks = ",".join("?" for _ in ids)
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn:
         rows = conn.execute(
             f"SELECT doc_id, text FROM chunks WHERE doc_id IN ({marks})"
             " ORDER BY doc_id, ordinal",
@@ -1307,7 +1329,7 @@ def document_chunks(kb_id: str, doc_id: str) -> list[dict[str, Any]]:
     path = INDEX_DIR / kb_id / "index.sqlite"
     if not path.exists():
         return []
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn:
         rows = conn.execute(
             "SELECT ordinal, text FROM chunks WHERE doc_id = ? ORDER BY ordinal",
             (doc_id,),
@@ -1583,6 +1605,7 @@ def doc_view(
     }
 
 
+@store.serialized(FILE)
 def delete_document(kb_id: str, doc_id: str) -> bool:
     base = get_base(kb_id)
     if base is None:

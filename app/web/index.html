@@ -9182,6 +9182,7 @@ async function showMetric(code) {
   const res = await fetch(`/api/metric/${encodeURIComponent(code)}`);
   if (!res.ok) return toast("没有这个指标");
   const d = await res.json();
+  if (d.ok === false) return toast(d.message || "该指标暂无数据");
 
   const series = d.series || [];
   const isPct = d.unit === "%";
@@ -10397,7 +10398,7 @@ async function saveLayout() {
 /* ---------- 会议助手 ----------
    解析和落库是两个显式动作，中间一定要经过人：模型抽出来的东西先摆出来给人看，
    勾选之后才进督办台账。不要为了"顺手"把这两步合成一步。 */
-let MT = { list: [], stats: {}, units: [], model_ready: false, current: null, sel: new Set(), wemeet: null, notices: [] };
+let MT = { revision: 0, listRevision: 0, list: [], stats: {}, units: [], model_ready: false, current: null, sel: new Set(), wemeet: null, notices: [] };
 
 /* 校验码 → 人话。界面上不该出现 deadline_past 这种枚举值 —— 那是给程序读的，
    人要看的是「时限已过期」。完整说明（detail）放进 title，悬停可看。
@@ -12541,26 +12542,31 @@ function applyBrief() {
 const mtPlaceholder = (text) => `<div class="mt-scroll"><div class="mt-empty">${esc(text)}</div></div>`;
 
 function openMeetModal(mid) {
+  const revision = ++MT.revision;
   $("#meetModal").classList.add("on");
   $("#mtDetail").innerHTML = mtPlaceholder("正在加载…");
   refreshMeetList().then(() => {
+    if (revision !== MT.revision) return;
     // 从日程点进来的会带上具体会议 id；其余情况打开「最近一次」，省一步点击。
     if (!MT.list.length) return newMeetingForm();
     const want = [mid, MT.current].find((x) => x && MT.list.some((m) => m.id === x)) || MT.list[0].id;
     selectMeeting(want);
   });
 }
-function closeMeetModal() { $("#meetModal").classList.remove("on"); }
+function closeMeetModal() { ++MT.revision; $("#meetModal").classList.remove("on"); }
 
 async function refreshMeetList() {
+  const revision = ++MT.listRevision;
   try {
     const d = await (await fetch("/api/meetings", { headers: authHeaders() })).json();
+    if (revision !== MT.listRevision) return;
     MT.list = d.items || [];
     MT.stats = d.stats || {};
     MT.units = d.units || [];
     MT.model_ready = !!d.model_ready;
     if (d.wemeet) MT.wemeet = d.wemeet;
   } catch (e) {
+    if (revision !== MT.listRevision) return;
     $("#mtList").innerHTML = `<div class="mt-empty" style="padding:14px 6px">加载失败：${esc(e.message)}</div>`;
     return;
   }
@@ -12588,22 +12594,29 @@ async function refreshMeetList() {
 }
 
 async function selectMeeting(id) {
+  const revision = ++MT.revision;
   MT.current = id;
+  MT.detail = null;
+  MT.notices = [];
   MT.sel = new Set();
-  await refreshMeetList();
   $("#mtDetail").innerHTML = mtPlaceholder("读取中…");
+  refreshMeetList();
   try {
     const d = await (await fetch("/api/meetings/" + encodeURIComponent(id), { headers: authHeaders() })).json();
+    if (revision !== MT.revision) return;
     if (!d.ok) throw new Error(d.error || "读取失败");
+    if (d.meeting?.id !== id) throw new Error("返回的会议编号不匹配");
     if (d.units) MT.units = d.units;
     MT.notices = d.notices || [];
     renderMeetDetail(d.meeting);
   } catch (e) {
+    if (revision !== MT.revision) return;
     $("#mtDetail").innerHTML = mtPlaceholder("读取失败：" + e.message);
   }
 }
 
 function renderMeetDetail(m) {
+  if (!m || m.id !== MT.current) return;
   MT.detail = m;
   const items = m.items || [];
   const committed = items.filter((i) => i.oversight_id).length;
@@ -12764,6 +12777,7 @@ function renderMeetDetail(m) {
    保存即解析：服务端在同一次请求里落原文 + 抽议定事项，这里不另设「解析」按钮。
    但落督办仍要人勾选 —— 抽是机器判断，落库是要签发进台账的事。 */
 function meetMinutesForm(m) {
+  const revision = ++MT.revision;
   const mid = m.id;
   const meta = [
     m.held_at || "时间待定",
@@ -12834,6 +12848,7 @@ function meetMinutesForm(m) {
       const d = await r.json();
       if (r.status === 403) { reset(); return handleWriteDeny(d); }
       if (!d.ok) { toast("保存失败：" + (d.error || "未知错误")); reset(); return; }
+      if (revision !== MT.revision || mid !== MT.current) return;
       MT.sel = new Set();
       const items = (d.meeting && d.meeting.items) || [];
       const okN = items.filter((i) => i.verify && i.verify.status === "ok").length;
@@ -13154,6 +13169,7 @@ let WM = { tools: [], cur: "", result: null, meta: null };
 function wmTool() { return WM.tools.find((t) => t.name === WM.cur) || null; }
 
 async function openWmPanel() {
+  WM.meetingRevision = MT.revision;
   WM.result = null;
   WM.meta = null;
   $("#wmToolBody").innerHTML = `<div class="mt-empty">正在连接腾讯会议…</div>`;
@@ -13553,7 +13569,8 @@ function renderWmResult(d) {
 }
 
 async function wmApply(kind, btn) {
-  if (!WM.result || !MT.current) return;
+  if (!WM.result || !MT.current || WM.meetingRevision !== MT.revision) return;
+  const revision = MT.revision;
   const f = WM.result.found || {};
   const body = kind === "online" ? { online: f.online || {} } : { text: f.text || "" };
   if (kind === "online" && !Object.keys(body.online).length) return toast("这次结果里没有会议号");
@@ -13571,6 +13588,7 @@ async function wmApply(kind, btn) {
     if (r.status === 403) return handleWriteDeny(d);
     if (!d.ok) { toast("落库失败：" + (d.error || "未知错误")); return; }
     await refreshMeetList();
+    if (revision !== MT.revision) return;
     renderMeetDetail(d.meeting);
     if (kind === "online") toast("会议号已写进主档，会议通知会带上入会链接");
     else toast(`原文已落库（${(d.meeting.text || "").length} 字${d.replaced_items ? `，重置 ${d.replaced_items} 条旧事项` : ""}）`);
@@ -13582,12 +13600,15 @@ async function wmApply(kind, btn) {
 }
 
 function bindMeetDetail() {
+  const mid = MT.detail.id;
+  const revision = MT.revision;
+  const active = () => revision === MT.revision && MT.current === mid && MT.detail?.id === mid;
   const box = $("#mtDetail");
 
   // 看已发通知的全文（只读快照）。回执和正文都从服务端那份记录里读，
   // 不用当前会议的值重拼 —— 那样就成了「用今天的会议改昨天的通知」。
   box.querySelectorAll("[data-mnview]").forEach((b) => {
-    b.onclick = () => openNoticeSent(MT.current, b.dataset.mnview);
+    b.onclick = () => openNoticeSent(mid, b.dataset.mnview);
   });
 
   box.querySelectorAll("[data-sel]").forEach((cb) => {
@@ -13601,17 +13622,20 @@ function bindMeetDetail() {
   // 字段改完立刻回服务端重新校验：校验必须在服务端做，前端只负责呈现结果
   box.querySelectorAll("[data-f]").forEach((el) => {
     el.onchange = async () => {
+      if (!active()) return;
       const iid = el.dataset.i;
       try {
-        const r = await fetch(`/api/meetings/${encodeURIComponent(MT.current)}/items/${encodeURIComponent(iid)}`, {
+        const r = await fetch(`/api/meetings/${encodeURIComponent(mid)}/items/${encodeURIComponent(iid)}`, {
           method: "PATCH",
           headers: authHeaders(),
           body: JSON.stringify({ [el.dataset.f]: el.value }),
         });
         const d = await r.json();
+        if (!active()) return;
         if (r.status === 403) return handleWriteDeny(d);
         if (!d.ok) { toast("保存失败：" + (d.error || "未知错误")); return; }
-        const m = await (await fetch("/api/meetings/" + encodeURIComponent(MT.current), { headers: authHeaders() })).json();
+        const m = await (await fetch("/api/meetings/" + encodeURIComponent(mid), { headers: authHeaders() })).json();
+        if (!active()) return;
         if (m.ok) { MT.notices = m.notices || MT.notices; renderMeetDetail(m.meeting); }
         // 左侧卡片上的「N 条事项 / N 条待核实」是服务端算的，改完必须重取 ——
         // 只重绘右边详情的话，卡片会一直显示改之前那个数，看起来像没保存成功。
@@ -13630,15 +13654,17 @@ function bindMeetDetail() {
   });
 
   const minBtn = $("#mtMinutes");
-  if (minBtn) minBtn.onclick = () => meetMinutesForm(MT.detail || MT.list.find((x) => x.id === MT.current) || { id: MT.current });
+  if (minBtn) minBtn.onclick = () => meetMinutesForm(MT.detail || MT.list.find((x) => x.id === mid) || { id: mid });
 
   const parseBtn = $("#mtParse");
   if (parseBtn) parseBtn.onclick = async () => {
+    if (!active()) return;
     parseBtn.disabled = true;
     parseBtn.textContent = "解析中…";
     try {
-      const r = await fetch(`/api/meetings/${encodeURIComponent(MT.current)}/parse`, { method: "POST", headers: authHeaders() });
+      const r = await fetch(`/api/meetings/${encodeURIComponent(mid)}/parse`, { method: "POST", headers: authHeaders() });
       const d = await r.json();
+      if (!active()) return;
       if (r.status === 403) return handleWriteDeny(d);
       if (!d.ok) { toast("解析失败：" + (d.detail || d.error || "未知错误")); return; }
       MT.sel = new Set();
@@ -13660,14 +13686,15 @@ function bindMeetDetail() {
 
   const delBtn = $("#mtDel");
   if (delBtn) delBtn.onclick = async () => {
+    if (!active()) return;
     if (!confirm("删除这份会议记录？（已落督办的事项不会被删）")) return;
-    const d = await (await fetch("/api/meetings/" + encodeURIComponent(MT.current), { method: "DELETE", headers: authHeaders() })).json();
+    const d = await (await fetch("/api/meetings/" + encodeURIComponent(mid), { method: "DELETE", headers: authHeaders() })).json();
+    if (!active()) return;
     if (!d.ok) {
       // 已经被别人删掉（或面板停在一条过期的记录上）：这不是错误，只是列表该刷新了。
       // 直接丢给 handleWriteDeny 会把 `meeting_not_found` 这个英文码弹给人看。
       if (d.error === "meeting_not_found") {
         MT.current = null;
-        await refreshMeetList();
         newMeetingForm();
         toast("这份会议记录已经不在了，列表已刷新");
         return;
@@ -13675,7 +13702,6 @@ function bindMeetDetail() {
       return handleWriteDeny(d);
     }
     MT.current = null;
-    await refreshMeetList();
     newMeetingForm();
     toast("已删除会议记录");
   };
@@ -13695,16 +13721,18 @@ function bindMeetDetail() {
 
   const commitBtn = $("#mtCommit");
   if (commitBtn) commitBtn.onclick = async () => {
+    if (!active()) return;
     if (!MT.sel.size) return;
     commitBtn.disabled = true;
     commitBtn.textContent = "写入中…";
     try {
-      const r = await fetch(`/api/meetings/${encodeURIComponent(MT.current)}/commit`, {
+      const r = await fetch(`/api/meetings/${encodeURIComponent(mid)}/commit`, {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({ item_ids: [...MT.sel] }),
       });
       const d = await r.json();
+      if (!active()) return;
       if (!d.ok) {
         const detail = (d.problems || []).map((p) => `${p.id}: ${p.error}`).join("；");
         toast("未写入：" + (d.error || "") + (detail ? " · " + detail : ""));
@@ -13715,7 +13743,7 @@ function bindMeetDetail() {
       const ids = (d.created || []).map((c) => c.oversight_id).join("、");
       toast(ids ? `已写入督办台账：${ids}` : "选中的事项都已落过督办");
       MT.sel = new Set();
-      await selectMeeting(MT.current);
+      await selectMeeting(mid);
       refreshDash();
     } catch (e) {
       toast("写入失败：" + e.message);
@@ -13725,6 +13753,8 @@ function bindMeetDetail() {
 }
 
 function newMeetingForm() {
+  ++MT.revision;
+  MT.detail = null;
   MT.current = null;
   MT.sel = new Set();
   refreshMeetList();

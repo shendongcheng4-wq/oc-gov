@@ -65,9 +65,9 @@ def _empty() -> dict[str, Any]:
 
 
 def _doc() -> dict[str, Any]:
-    d = store.read(FILE, None)
+    d = store.read_strict(FILE, _empty())
     if not isinstance(d, dict) or not isinstance(d.get("meetings"), list):
-        return _empty()
+        raise ValueError("会议存档结构异常")
     d.setdefault("version", VERSION)
     d.setdefault("seq", len(d["meetings"]))
     return d
@@ -188,14 +188,16 @@ def create(
     box: dict[str, Any] = {}
 
     def _do(doc: dict) -> dict:
-        doc.setdefault("meetings", [])
+        if not isinstance(doc.get("meetings"), list):
+            raise ValueError("会议存档结构异常，保留原文件")
         year = date.today().year
         used = [
             int(m["id"].split("-")[1])
             for m in doc["meetings"]
             if str(m.get("id", "")).startswith(f"MT{year}-") and m["id"].split("-")[1].isdigit()
         ]
-        doc["seq"] = (max(used) + 1) if used else 1
+        # 保留历史最大值，删除最后一场会议也不回收编号。
+        doc["seq"] = max(int(doc.get("seq", 0)), max(used, default=0)) + 1
         meeting = {
             "id": f"MT{year}-{doc['seq']:04d}",
             "title": title,
@@ -234,6 +236,15 @@ def delete(mid: str) -> bool:
     box = {"ok": False}
 
     def _do(doc: dict) -> dict:
+        # 迁移缺少序号字段的旧存档，删除前先保留最高编号。
+        doc["seq"] = max([int(doc.get("seq", 0))] + [
+            int(m["id"].split("-")[-1]) for m in doc["meetings"]
+            if str(m.get("id", "")).split("-")[-1].isdigit()
+        ])
+        doc["notice_seq"] = max([int(doc.get("notice_seq", 0))] + [
+            int(n["id"].split("-")[-1]) for m in doc["meetings"]
+            for n in m.get("notices", []) if str(n.get("id", "")).split("-")[-1].isdigit()
+        ])
         before = len(doc["meetings"])
         doc["meetings"] = [m for m in doc["meetings"] if m.get("id") != mid]
         box["ok"] = len(doc["meetings"]) < before
@@ -507,12 +518,17 @@ def commit(mid: str, item_ids: list[str], actor: str = "市政府办") -> dict[s
     先全量校验再动手：任何一条不满足条件就整体拒绝，避免"写进去一半"——
     督办台账是有人真的要去办的东西，半截写入比不写更难收拾。
     """
+    with ov.creation_batch(FILE) as publish:
+        return _commit_items(mid, item_ids, actor, publish)
+
+
+def _commit_items(mid: str, item_ids: list[str], actor: str, publish) -> dict[str, Any]:
     doc = _doc()
     m = _find(doc, mid)
     if m is None:
         return {"ok": False, "error": "meeting_not_found"}
 
-    wanted = [str(i) for i in (item_ids or [])]
+    wanted = list(dict.fromkeys(str(i) for i in (item_ids or [])))
     if not wanted:
         return {"ok": False, "error": "没有选择要落库的事项。"}
 
@@ -564,12 +580,10 @@ def commit(mid: str, item_ids: list[str], actor: str = "市政府办") -> dict[s
             allow_past=past,
         )
         if not res.get("ok"):
-            # 走到这里说明校验和 create_item 的规则不同步，属于代码 bug，
-            # 但已经写进去的不能回滚（督办台账没有事务），所以如实报告。
             return {
                 "ok": False,
                 "error": f"写督办时被拒绝：{res.get('error')}",
-                "created": created,
+                "created": [],
                 "problems": [{"id": item["id"], "error": str(res.get("error"))}],
             }
         created.append({"item_id": item["id"], "oversight_id": res["item_id"], "title": item["title"]})
@@ -577,19 +591,12 @@ def commit(mid: str, item_ids: list[str], actor: str = "市政府办") -> dict[s
     # 回填督办号
     lookup = {c["item_id"]: c["oversight_id"] for c in created}
 
-    def _do(d: dict) -> dict:
-        mm = _find(d, mid)
-        if mm:
-            for it in mm.get("items") or []:
-                if it["id"] in lookup:
-                    it["oversight_id"] = lookup[it["id"]]
-            if all(i.get("oversight_id") for i in mm.get("items") or []):
-                mm["status"] = "committed"
-        return d
-
-    store.update(FILE, _do, default=_empty())
-
-    m = _find(_doc(), mid) or {}
+    for it in m["items"]:
+        if it["id"] in lookup:
+            it["oversight_id"] = lookup[it["id"]]
+    if all(i.get("oversight_id") for i in m["items"]):
+        m["status"] = "committed"
+    publish(doc)
     return {
         "ok": True,
         "created": created,
@@ -693,6 +700,7 @@ def _notice_brief(n: dict[str, Any], *, with_text: bool = False) -> dict[str, An
     return out
 
 
+@store.serialized(FILE)
 def send_notice(
     mid: str,
     *,
@@ -756,7 +764,8 @@ def send_notice(
             for n in (mm2.get("notices") or [])
             if str(n.get("id", "")).startswith(f"MN{year}-") and str(n.get("id", "")).split("-")[1].isdigit()
         ]
-        seq = (max(used) + 1) if used else 1
+        seq = max(int(d.get("notice_seq", 0)), max(used, default=0)) + 1
+        d["notice_seq"] = seq
         record = {
             "id": f"MN{year}-{seq:04d}",
             "meeting_id": mid,

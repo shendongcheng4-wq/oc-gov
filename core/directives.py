@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import os
 import re
-import threading
 from datetime import date, datetime
 from typing import Any, Callable
 
@@ -63,8 +62,6 @@ MAX_TASKS = 6            # 一条令最多拆几件事。再多就不是"一句�
 MAX_TEXT = 4000          # 指示原文上限
 MAX_STANDARD = 200
 MIN_STANDARD = 6         # 少于这个字数的办结标准基本不可验证（「开工率100%」=7 字，要能过）
-
-_LOCK = threading.RLock()
 
 
 def _now() -> datetime:
@@ -86,20 +83,13 @@ def _empty() -> dict[str, Any]:
 
 
 def _cfg() -> dict[str, Any]:
-    raw = store.read(FILE, None)
+    raw = store.read_strict(FILE, _empty())
     if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
-        return _empty()
+        raise ValueError("指示存档结构异常")
     raw.setdefault("version", VERSION)
     return raw
 
 
-def _save(doc: dict[str, Any]) -> None:
-    store.write(FILE, doc)
-
-
-# --------------------------------------------------------------------------
-# 单位与时限：把口语收敛成系统认得的值
-# --------------------------------------------------------------------------
 def units() -> list[str]:
     return list(directory.UNITS)
 
@@ -780,14 +770,6 @@ def issue(
     if problems:
         return {"ok": False, "error": "；".join(problems[:4]), "problems": problems}
 
-    dup = _recent_duplicate(raw, clean)
-    if dup:
-        return {
-            "ok": False,
-            "error": f"这条指示刚下发过（{dup}），没有重复建单。",
-            "duplicate": dup,
-        }
-
     # 权限：逐条判，一条不过就整批不办。半份交办比不办更糟 ——
     # 责任单位收到的那几条会在办，没收到的那几条谁也不知道还没下发。
     # 个人任务不在这里判：它不写台账，行级锚点（责任单位）根本不存在，
@@ -809,7 +791,11 @@ def issue(
                     "problems": [f"第 {t['no']} 条：{why}"],
                 }
 
-    with _LOCK:
+    with ov.creation_batch(FILE) as publish:
+        dup = _recent_duplicate(raw, clean)
+        if dup:
+            return {"ok": False, "error": f"这条指示刚下发过（{dup}），没有重复建单。",
+                    "duplicate": dup}
         doc = _cfg()
         did = _new_id(doc, base)
         stamp = _now().strftime("%Y-%m-%d %H:%M")
@@ -832,7 +818,6 @@ def issue(
                 "message_id": str(origin.get("message_id") or "")[:64],
             }
 
-        created: list[str] = []
         for t in clean:
             if t.get("assignee_person"):
                 # 个人任务不进督办台账：它不是单位 accountability，塞进去会让
@@ -851,20 +836,16 @@ def issue(
                 actor=person,
             )
             if not res.get("ok"):
-                # 走到这里说明校验和建档的规则不一致了。回滚已建的，绝不留下半份。
-                for iid in created:
-                    ov.remove_item(iid, actor=person)
                 return {
                     "ok": False,
                     "error": f"第 {t['no']} 条没建起来：{res.get('error') or '未知原因'}",
                     "problems": [str(res.get("error") or "")],
                 }
             item_id = str(res.get("item_id") or "")
-            created.append(item_id)
             t["item_id"] = item_id
 
         doc.setdefault("items", []).append(record)
-        _save(doc)
+        publish(doc)
 
     return {
         "ok": True,
@@ -963,6 +944,10 @@ def summary(did: str, scope: dict[str, Any] | None = None) -> dict[str, Any] | N
     d = get(did)
     if d is None or not _visible(d, scope):
         return None
+    return _summarize(d)
+
+
+def _summarize(d: dict[str, Any]) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
     for t in d.get("tasks") or []:
         st = _task_state(t)
@@ -1040,9 +1025,6 @@ def scan(scope: dict[str, Any] | None = None, days: int = 7) -> dict[str, Any]:
     for d in _cfg().get("items") or []:
         if not _visible(d, scope):
             continue
-        s = summary(str(d.get("id")), scope)
-        if not s:
-            continue
         issued = str(d.get("issued_at") or "")[:10]
         if issued:
             try:
@@ -1050,6 +1032,7 @@ def scan(scope: dict[str, Any] | None = None, days: int = 7) -> dict[str, Any]:
                     continue
             except ValueError:
                 pass
+        s = _summarize(d)
         if s["closed"] >= s["total"] and s["total"]:
             continue
         rows.append(s)

@@ -13,12 +13,15 @@
 
     .venv\\Scripts\\python.exe tests\\baseline_lock.py
 
-会临时改写 data/plugins.json，跑完原样还原。失败退出码非 0。
+使用临时插件配置和离线占位模型。失败退出码非 0。
 """
 
 from __future__ import annotations
 
 import json
+import tempfile
+from unittest.mock import patch
+from importlib.util import find_spec
 import sys
 from pathlib import Path
 
@@ -28,7 +31,7 @@ sys.path.insert(0, str(ROOT / "core"))
 import harness  # noqa: E402
 
 FAILS: list[str] = []
-STATE = ROOT / "data" / "plugins.json"
+
 
 
 def check(name: str, ok: bool, detail: str = "") -> None:
@@ -44,14 +47,23 @@ def mounted_tool_names() -> set[str]:
     """
     agent = harness._build_agent()
     if agent is None:
-        return set()
+        raise RuntimeError(f"测试代理初始化失败 {harness._AGENT_ERR}")
     cfg = getattr(agent, "config", None) or getattr(agent, "_config", None)
     tools = getattr(cfg, "tools", None) or []
     return {str(getattr(t, "name", "")) for t in tools}
 
 
 def main() -> int:
-    original = STATE.read_text(encoding="utf-8") if STATE.exists() else "{}"
+    if find_spec("octop_harness") is None:
+        print("SKIP 缺少可选依赖 octop-harness")
+        return 0
+    offline = dict(provider="offline", model="dummy", api_key="dummy", base_url="http://127.0.0.1:1")
+    with tempfile.TemporaryDirectory() as tmp, patch.object(harness.modelcfg, "resolve", return_value=offline), \
+            patch.object(harness, "STATE_PATH", Path(tmp) / "plugins.json"):
+        return run_checks()
+
+
+def run_checks() -> int:
 
     print("1) 锁定标记")
     locked = harness.locked_plugin_ids()
@@ -69,7 +81,7 @@ def main() -> int:
 
     print("\n3) 篡改 plugins.json 也不生效")
     try:
-        STATE.write_text(
+        harness.STATE_PATH.write_text(
             json.dumps({pid: False for pid in locked}, ensure_ascii=False), encoding="utf-8"
         )
         harness._AGENT = None
@@ -78,7 +90,7 @@ def main() -> int:
         check("scan_oversight 仍然挂载", "scan_oversight" in names)
         check("search_knowledge 仍然挂载", "search_knowledge" in names)
     finally:
-        STATE.write_text(original, encoding="utf-8")
+        harness.STATE_PATH.unlink(missing_ok=True)
         harness._AGENT = None
 
     print("\n4) 非底线插件仍可停用（锁没锁成一片）")

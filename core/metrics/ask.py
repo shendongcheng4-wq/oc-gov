@@ -159,20 +159,17 @@ def _num(token: str) -> int | None:
 def parse_period(question: str, today: date | None = None) -> dict[str, Any]:
     today = today or date.today()
     latest = md.latest_available(today)
-    latest_y, latest_m = int(latest[:4]), int(latest[5:7])
+    latest_m = int(latest[5:7])
 
     m = re.search(r"(?:(\d{4})年)?(\d{1,2}|十[一二]?|[一二三四五六七八九])月", question)
     if m:
-        year = int(m.group(1)) if m.group(1) else latest_y
+        year = int(m.group(1)) if m.group(1) else today.year
         month = _num(m.group(2))
         if month and 1 <= month <= 12:
+            if not m.group(1):
+                if "去年" in question or (month > today.month and "今年" not in question):
+                    year -= 1
             period = f"{year:04d}-{month:02d}"
-            if not m.group(1) and month > today.month:
-                # 没写年份又说了一个还没到的月份，理解为去年
-                period = f"{year - 1:04d}-{month:02d}"
-            elif not m.group(1) and month <= today.month:
-                # 本月/上个月这类说法按今年算；若该月尚未披露，交给 resolve_period 说明
-                period = f"{today.year:04d}-{month:02d}"
             return {"period": period, "months": 1, "why": f"问题里指定了 {m.group(0)}"}
 
     if any(w in question for w in ("本月", "这个月", "当月")):
@@ -182,6 +179,11 @@ def parse_period(question: str, today: date | None = None) -> dict[str, Any]:
         prev_y, prev_m = (today.year - 1, 12) if today.month == 1 else (today.year, today.month - 1)
         return {"period": f"{prev_y:04d}-{prev_m:02d}", "months": 1, "why": "问的是上月"}
 
+    if "上半年" in question:
+        explicit = re.search(r"(\d{4})年", question)
+        year = int(explicit.group(1)) if explicit else today.year - int("去年" in question)
+        return {"period": f"{year:04d}-06", "months": 6, "why": f"{year}年上半年"}
+
     if "去年同期" in question or "同比" in question:
         y, mo = int(latest[:4]) - 1, int(latest[5:7])
         return {"period": f"{y:04d}-{mo:02d}", "months": 1, "why": "问的是去年同期"}
@@ -190,8 +192,6 @@ def parse_period(question: str, today: date | None = None) -> dict[str, Any]:
     if m and _num(m.group(1)):
         return {"period": None, "months": min(24, _num(m.group(1)) or 12), "why": f"取最近 {m.group(1)} 个月"}
 
-    if "上半年" in question:
-        return {"period": None, "months": 6, "why": "看近半年走势"}
     if "今年" in question or "本年" in question:
         return {"period": None, "months": latest_m, "why": "看今年以来的走势"}
 
@@ -1946,7 +1946,7 @@ def _ask_impl(
         "trace": trace,
     }
     if intent["intent"] == "trend":
-        series = md.query_metric(primary, None, months, today)
+        series = result
         if series.get("real_override"):
             # 和指标抽屉同一条规矩：值来自统计公报、序列还是演示数据，两者不同期。
             # 把 2025 年全年 1746.3 和一条末点 1428.7 的月度曲线摆在一起，
@@ -1960,19 +1960,21 @@ def _ask_impl(
                 {
                     "step": 5,
                     "tool": "query_metric",
-                    "call": f"query_metric(code={primary!r}, months={months})",
+                    "call": f"复用截至 {result.get('period')} 的查询序列",
                     "status": "skipped",
                     "summary": "真实年度值，无同期月度序列，不给走势",
                 }
             )
         else:
             payload["series"] = series["series"]
-            payload["series_title"] = f"{result['name']} · 近 {months} 个月"
+            points = series["series"]
+            if points:
+                payload["series_title"] = f"{result['name']} · {points[0]['period']} 至 {points[-1]['period']}"
             trace.append(
                 {
                     "step": 5,
                     "tool": "query_metric",
-                    "call": f"query_metric(code={primary!r}, months={months})",
+                    "call": f"复用截至 {result.get('period')} 的查询序列",
                     "status": "ok",
                     "summary": f"返回 {len(series['series'])} 期序列",
                 }

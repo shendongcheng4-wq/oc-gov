@@ -7,8 +7,7 @@ oc-gov 刻意不用 SQLite：单机单进程、数据量在几百 KB 量级，JS
 - **每个文件一把可重入锁**：`ThreadingHTTPServer` 是多线程的，读-改-写必须串行，
   否则两个请求同时「读 8 条 → 加 1 条 → 写 9 条」会丢掉一条。
 
-不做跨文件事务。会话和模型配置互不依赖，真需要一致性的地方（比如删除模型时
-清理会话里的 model_ref）用单次 update 在同一把锁内完成就够了。
+跨文件一致性由业务层处理。会议和指示建单使用 oversight.creation_batch 的恢复日志。
 """
 
 from __future__ import annotations
@@ -16,6 +15,8 @@ from __future__ import annotations
 import json
 import os
 import threading
+import tempfile
+from functools import wraps
 from pathlib import Path
 from typing import Any, Callable
 
@@ -30,13 +31,38 @@ def path_of(name: str) -> Path:
     return DATA_DIR / (name if name.endswith(".json") else f"{name}.json")
 
 
-def _lock_for(name: str) -> threading.RLock:
+def lock_for(name: str) -> threading.RLock:
+    name = str(path_of(name).absolute())
     with _LOCKS_GUARD:
         lock = _LOCKS.get(name)
         if lock is None:
             lock = threading.RLock()
             _LOCKS[name] = lock
         return lock
+
+
+def serialized(name: str):
+    """在同一文件锁内执行完整读改写。"""
+    def decorate(fn):
+        @wraps(fn)
+        def call(*args, **kwargs):
+            with lock_for(name):
+                return fn(*args, **kwargs)
+        return call
+    return decorate
+
+
+def read_strict(name: str, default: Any = None) -> Any:
+    """只有尚未建档可使用初值。损坏、读失败及结构错位不得触发覆盖。"""
+    with lock_for(name):
+        try:
+            raw = path_of(name).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return default
+        data = json.loads(raw)
+        if isinstance(default, (dict, list)) and not isinstance(data, type(default)):
+            raise ValueError(f"{name} 存档结构异常，已停止写入")
+        return data
 
 
 def read(name: str, default: Any = None) -> Any:
@@ -55,22 +81,29 @@ def read(name: str, default: Any = None) -> Any:
 
 
 def write(name: str, data: Any) -> None:
-    with _lock_for(name):
+    with lock_for(name):
         _write_unlocked(name, data)
 
 
 def _write_unlocked(name: str, data: Any) -> None:
     p = path_of(name)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(p)  # POSIX/Windows 同盘 rename 都是原子的
+    fd, tmp_name = tempfile.mkstemp(dir=p.parent, suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(data, out, ensure_ascii=False, indent=1)
+            out.flush()
+            os.fsync(out.fileno())
+        tmp.replace(p)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def update(name: str, fn: Callable[[Any], Any], default: Any = None) -> Any:
     """读-改-写，整个过程在同一把锁内。fn 的返回值会被写回。"""
-    with _lock_for(name):
-        current = read(name, default)
+    with lock_for(name):
+        current = read_strict(name, default)
         result = fn(current)
         _write_unlocked(name, result)
         return result

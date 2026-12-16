@@ -83,9 +83,8 @@ def _file_key(conn: sqlite3.Connection) -> tuple[int, int, int, int, int]:
 
 
 def _drop_cache() -> None:
-    _CACHE["key"] = None
-    _CACHE["rows"] = []
-    _CACHE["mat"] = None
+    global _CACHE
+    _CACHE = {"key": None, "rows": [], "mat": None}
 
 
 def _hash(text: str) -> str:
@@ -156,7 +155,7 @@ def sync(
 ) -> dict[str, Any]:
     """增量同步法条向量。返回统计；模型不可用时抛 RuntimeError。
 
-    `books` 为空表示全部法规；只传一部分时，删除逻辑只清理这些书里已经不存在
+    `books=None` 表示全部法规；只传一部分时，删除逻辑只清理这些书里已经不存在
     的条 —— 不能因为同步一本书把别的书的向量删掉。
     """
     if not embedding.embedding_available():
@@ -166,8 +165,13 @@ def sync(
         )
     import lawbook
 
-    all_books = lawbook._state()["books"]
-    scope = books if books is not None else all_books
+    if books is None:
+        source = store.read_strict(lawbook.FILE)
+        if not isinstance(source, dict) or not isinstance(source.get("books"), list):
+            raise ValueError("法规目录缺失或损坏，已保留原索引")
+        scope = source["books"]
+    else:
+        scope = books
     scope_ids = {str(b["id"]) for b in scope}
 
     with _LOCK:
@@ -218,7 +222,7 @@ def sync(
                     progress(done, len(todo))
 
             # 清理：只删本次范围内、正文里已经不存在（或 force 重算后多余）的条
-            stale = [k for k in existing if k[0] in scope_ids and k not in seen]
+            stale = [k for k in existing if (books is None or k[0] in scope_ids) and k not in seen]
             if stale:
                 conn.executemany(
                     "DELETE FROM articles WHERE book_id=? AND no=?", stale
@@ -248,12 +252,10 @@ def sync(
 
 def clear() -> None:
     """删掉整个索引文件（换模型重建用）。"""
-    _close_read_conn()
-    try:
+    with _LOCK:
+        _close_read_conn()
         DB_PATH.unlink(missing_ok=True)
-    except OSError:
-        pass
-    _drop_cache()
+        _drop_cache()
 
 
 def _load() -> dict[str, Any]:
@@ -262,6 +264,7 @@ def _load() -> dict[str, Any]:
     有 numpy 时缓存一张归一化矩阵（rows 只留 book_id/no，省一份 14 MB 的
     array 副本）；没有就维持原来的 (book_id, no, array, norm) 逐条列表。
     """
+    global _CACHE
     with _LOCK:
         if not DB_PATH.exists():
             _close_read_conn()
@@ -295,7 +298,7 @@ def _load() -> dict[str, Any]:
                 vec.frombytes(blob)
                 norm = math.sqrt(sum(x * x for x in vec)) or 1.0
                 out.append((str(bid), int(no), vec, norm))
-        _CACHE.update(key=key, rows=out, mat=mat)
+        _CACHE = {"key": key, "rows": out, "mat": mat}
         return _CACHE
 
 

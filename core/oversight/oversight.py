@@ -13,6 +13,9 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
+from copy import deepcopy
+from uuid import uuid4
 import os
 import threading
 from dataclasses import asdict, dataclass, field
@@ -30,7 +33,9 @@ except ImportError:  # pragma: no cover - 只有以包方式导入时才会走�
 
 try:  # 授权词表在 core/ 下，同一条 sys.path
     import authz
+    import store
 except ImportError:  # pragma: no cover
+    from .. import store
     from .. import authz  # type: ignore[no-redef]
 
 
@@ -357,7 +362,7 @@ def advance(
             percent = None
 
     with _LOCK:
-        item = get(item_id)
+        item = deepcopy(get(item_id))
         if item is None:
             return {"ok": False, "error": f"没有编号为 {item_id} 的事项。"}
 
@@ -414,7 +419,7 @@ def advance(
                 )
             )
 
-        _save()
+        _publish({**_ITEMS, item_id: item})
         return {
             "ok": True,
             "item_id": item_id,
@@ -464,34 +469,89 @@ def _permitted(item: Item, action: str, auth_scope: dict[str, Any]) -> bool:
 _ITEMS: dict[str, Item] = {}
 
 
-def _save() -> None:
-    """落盘。网页服务和 MCP 服务是两个进程，靠这个文件看到同一块台账。
+_BATCH = threading.local()
+_JOURNAL = "oversight-pending"
 
-    先写临时文件再 replace，避免读到写了一半的 JSON。
-    """
-    payload = {"items": [asdict(i) for i in _ITEMS.values()]}
-    STORE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = STORE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(STORE)
+
+def _save(items: dict[str, Item] | None = None) -> None:
+    rows = _ITEMS if items is None else items
+    store.write(str(STORE.resolve()), {"items": [asdict(i) for i in rows.values()]})
+
+
+def _publish(items: dict[str, Item]) -> None:
+    global _ITEMS
+    if store.path_of(_JOURNAL).exists():
+        raise RuntimeError("督办事务未恢复，请先重启并检查存档")
+    _save(items)
+    _ITEMS = items
+
+
+def _recover() -> None:
+    """父记录中的批次号为提交标志。写父记录前中断则恢复旧台账。"""
+    pending = store.read_strict(_JOURNAL, {})
+    if not pending:
+        return
+    parent = pending["parent"]
+    if parent not in ("meetings", "directives"):
+        raise ValueError("督办事务来源异常")
+    doc = store.read_strict(parent, {})
+    if doc.get("_oversight_tx") != pending["tx"]:
+        store.write(str(STORE.resolve()), pending["before"])
+    store.path_of(_JOURNAL).unlink()
+
+
+@contextmanager
+def creation_batch(parent: str):
+    """单进程内按督办锁、父文件的顺序串行建单，未提交的事项只在本线程可见。"""
+    if parent not in ("meetings", "directives"):
+        raise ValueError("未知的督办建单来源")
+    with _LOCK, store.lock_for(parent):
+        _recover()
+        staged = _ITEMS.copy()
+        _BATCH.items = staged
+
+        def commit(doc: dict) -> None:
+            global _ITEMS
+            if len(staged) == len(_ITEMS):
+                store.write(parent, doc)
+                return
+            tx = uuid4().hex
+            doc["_oversight_tx"] = tx
+            store.write(_JOURNAL, {"tx": tx, "parent": parent,
+                                   "before": {"items": [asdict(i) for i in _ITEMS.values()]}})
+            try:
+                _save(staged)
+                store.write(parent, doc)
+                _ITEMS = staged
+            finally:
+                _recover()
+
+        try:
+            yield commit
+        finally:
+            del _BATCH.items
 
 
 def _load_or_seed() -> None:
-    """有存档就接着用，没有（或强制重置）就用种子数据。"""
-    if STORE.exists() and os.environ.get("OVERSIGHT_RESET") != "1":
-        try:
-            raw = json.loads(STORE.read_text(encoding="utf-8"))
-            for row in raw.get("items", []):
-                events = [Event(**e) for e in row.pop("events", [])]
-                item = Item(**row, events=events)
-                _ITEMS[item.id] = item
-            if _ITEMS:
-                return
-        except Exception:
-            pass  # 存档坏了就重新播种，不要因为演示数据损坏起不来
-    _ITEMS.clear()
-    _seed()
-    _save()
+    global _ITEMS
+    _recover()
+    try:
+        raw = json.loads(STORE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        _ITEMS = {}
+        _seed()
+        _save()
+        return
+    if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
+        raise ValueError(f"{STORE} 台账结构异常，保留原文件")
+    loaded = {}
+    for row in raw["items"]:
+        events = [Event(**e) for e in row.pop("events", [])]
+        item = Item(**row, events=events)
+        if item.id in loaded:
+            raise ValueError(f"督办编号重复 {item.id}")
+        loaded[item.id] = item
+    _ITEMS = loaded
 
 
 def create_item(
@@ -546,10 +606,12 @@ def create_item(
         stamp = f"交办至 {assignee}，要求 {deadline} 前达到：{standard.strip()}"
 
     with _LOCK:
+        staged = getattr(_BATCH, "items", None)
+        rows = _ITEMS if staged is None else staged
         year = today().year
         used = [
             int(i.id.split("-")[1])
-            for i in _ITEMS.values()
+            for i in rows.values()
             if i.id.startswith(f"DB{year}-") and i.id.split("-")[1].isdigit()
         ]
         seq = (max(used) + 1) if used else 1
@@ -576,8 +638,10 @@ def create_item(
                 )
             ],
         )
-        _ITEMS[item_id] = item
-        _save()
+        if staged is None:
+            _publish({**rows, item_id: item})
+        else:
+            staged[item_id] = item
         return {"ok": True, "item_id": item_id, "status": item.status}
 
 
@@ -597,8 +661,9 @@ def remove_item(item_id: str, actor: str = "") -> bool:
             return False
         if item.status != PENDING or len(item.events) > 1:
             return False
-        _ITEMS.pop(item_id, None)
-        _save()
+        rows = _ITEMS.copy()
+        rows.pop(item_id)
+        _publish(rows)
     return True
 
 
@@ -817,7 +882,7 @@ def backfill_evidence(
     理由和 `add_evidence` 里那条一样。
     """
     with _LOCK:
-        item = get(item_id)
+        item = deepcopy(get(item_id))
         if item is None:
             return {"ok": False, "code": "not_found", "error": f"没有编号为 {item_id} 的事项。"}
         if item.status == REVIEW:
@@ -885,7 +950,7 @@ def backfill_evidence(
                 evidence=[dict(entry)],
             )
         )
-        _save()
+        _publish({**_ITEMS, item_id: item})
         return {
             "ok": True,
             "item_id": item_id,

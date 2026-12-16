@@ -2623,7 +2623,7 @@ def test_meeting() -> None:
     # 闸 2：数字编造
     check(
         "标题编数字 -> number_not_in_source",
-        "number_not_in_source" in codes(dict(good, title="完成 3 处管线迁改")),
+        "number_not_in_source" in codes(dict(good, title="完成 137 处管线迁改")),
         "",
     )
     check(
@@ -4981,7 +4981,7 @@ def test_queryfix() -> None:
         "text": "前三季度规上工业增加值是多少", "model": "fake",
     }
     try:
-        r2 = polish_mod.polish("1—9月规上工业增长值是多少")
+        r2 = polish_mod.polish("1—9月规上工业增长值是多少", model_ref="offline/fake")
         check("坏改写被丢弃", r2["method"] == "rules", str(r2["method"]))
         check("坏改写要说原因", str((r2["degraded"] or {}).get("kind")) == "rejected",
               str(r2["degraded"]))
@@ -5044,7 +5044,7 @@ def test_queryfix() -> None:
         polish_mod.llmclient.chat_text = lambda *a, **k: {
             "text": "空气质量优良天数比例是多少", "model": "fake",
         }
-        fixed = polish_mod.autofix("老百姓喝水的水质达标率")
+        fixed = polish_mod.autofix("老百姓喝水的水质达标率", model_ref="offline/fake")
         check("改写后命中指标才返回答案", bool(fixed) and fixed["codes"] == ["AQI_GOOD_DAYS"],
               str(fixed)[:120])
 
@@ -5052,7 +5052,7 @@ def test_queryfix() -> None:
             "text": "这条街上哪家饭馆好吃", "model": "fake",
         }
         check("改写后仍不命中就返回 None",
-              polish_mod.autofix("老百姓喝水的水质达标率") is None, "")
+              polish_mod.autofix("老百姓喝水的水质达标率", model_ref="offline/fake") is None, "")
     finally:
         polish_mod.llmclient.chat_text = old_chat2
         polish_mod.modelcfg.available = old_avail2
@@ -5065,7 +5065,7 @@ def test_queryfix() -> None:
         "text": "空气质量优良天数比例是多少", "model": "fake",
     }
     try:
-        r5 = ask_mod.ask("老百姓喝水的水质达标率")
+        r5 = ask_mod.ask("老百姓喝水的水质达标率", model_ref="offline/fake")
         check("自动改写后不再拒答", r5.get("refused") is False, str(r5.get("headline"))[:40])
         check("改写原文带出去可核对",
               (r5.get("rewrite") or {}).get("to") == "空气质量优良天数比例是多少",

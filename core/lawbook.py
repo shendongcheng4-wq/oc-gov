@@ -263,14 +263,12 @@ def _state() -> dict[str, Any]:
     key = _state_key()
     if key is not None and _STATE["key"] == key and isinstance(_STATE["doc"], dict):
         return _STATE["doc"]
-    raw = store.read(FILE)
-    if not isinstance(raw, dict) or not isinstance(raw.get("books"), list):
-        raw = {"version": 1, "books": []}
-        store.write(FILE, raw)
+    raw = store.read_strict(FILE, {"version": 1, "books": []})
+    if not isinstance(raw.get("books"), list):
+        raise ValueError("法规目录结构异常")
     raw.setdefault("version", 1)
     raw.setdefault("books", [])
-    # 刚补写过空库的话，key 要按写完之后的状态重取，否则下一次调用还会白解析一遍
-    _STATE["key"] = _state_key()
+    _STATE["key"] = key
     _STATE["doc"] = raw
     return raw
 

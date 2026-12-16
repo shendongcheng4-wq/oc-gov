@@ -1156,6 +1156,8 @@ def metric_detail(code: str) -> dict[str, Any] | None:
     if code not in md.METRICS:
         return None
     r = md.query_metric(code, None, 12)
+    if not r.get("ok"):
+        return r
     m = md.METRICS[code]
     yoy_text, yoy_tone, yoy_why = _fmt_yoy(r)
     # 真实年度值不配演示走势：`query_metric` 覆盖后 value 是 2025 年公报值，

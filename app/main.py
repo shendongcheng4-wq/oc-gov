@@ -3080,116 +3080,8 @@ class Handler(BaseHTTPRequestHandler):
                 res["items"] = meetings.list_meetings()
                 return self._json(res, 200)
 
-            # ---- 会议助手 ----
-            if path == "/api/meetings":
-                # 建会议（粘纪要）是写操作，需登录 + 领导权限。
-                scope, allowed, why = self._require(authz.MEETING_COMMIT)
-                if not allowed:
-                    audit.user_event(scope.get("person") if scope else None, "access.denied",
-                                     target="meeting.create", payload={"reason": why})
-                    return self._json({"ok": False, "error": why}, 403)
-                meeting = meetings.create(
-                    title=str(body.get("title") or ""),
-                    text=str(body.get("text") or ""),
-                    held_at=str(body.get("held_at") or ""),
-                    host=str(body.get("host") or ""),
-                    attendees=body.get("attendees") or [],
-                    source=str(body.get("source") or "manual"),
-                )
-                audit.user_event(scope["person"], "meeting.create",
-                                 target=meeting.get("id"), payload={"ok": True})
-                return self._json({"ok": True, "meeting": meetings.brief(meeting)})
-
-            parts = _parts(path, "/api/meetings/")
-            if len(parts) == 3 and parts[1] == "notice" and parts[2] == "send":
-                scope, allowed, why = self._require(authz.MEETING_NOTICE)
-                if not allowed:
-                    audit.user_event(scope.get("person") if scope else None, "access.denied",
-                                     target="meeting.notice_send", payload={"reason": why})
-                    return self._json({"ok": False, "error": why}, 403)
-                one = meetings.get(parts[0])
-                if one is None:
-                    return self._json({"ok": False, "error": "meeting_not_found"}, 404)
-                issuer = str(body.get("issuer") or "").strip() or meeting_notice.DEFAULT_ISSUER
-                built = meeting_notice.build(one, issuer=issuer)
-                # 正文以页面上改过的那版为准。没带这个键（脚本调用）才用系统原稿；
-                # 带了但是空的，就是人把正文删干净了，不能悄悄换回原稿替他发出去。
-                raw = body.get("text")
-                if raw is None and "text" not in body:
-                    text = built["text"]
-                elif isinstance(raw, str):
-                    text = raw
-                else:
-                    return self._json({"ok": False, "error": "通知正文必须是文本。"}, 400)
-                sender = people.meta(scope["person"])
-                res = meetings.send_notice(
-                    parts[0],
-                    text=text,
-                    title=built["title"],
-                    issuer=issuer,
-                    held_at=one.get("held_at") or "",
-                    place=one.get("place") or "",
-                    by=scope["person"],
-                    by_name=str(sender.get("name") or scope["person"]),
-                )
-                if not res.get("ok"):
-                    if res.get("error") == "meeting_not_found":
-                        return self._json(res, 404)
-                    # 正文空着不是冲突，是请求本身不对
-                    return self._json(res, 400 if str(res.get("error") or "").startswith("通知正文") else 409)
-                n = res.get("notice") or {}
-                audit.user_event(scope["person"], "meeting.notice_send", target=parts[0],
-                                 payload={"notice": n.get("id"), "to": n.get("total"),
-                                          "uncovered": n.get("uncovered") or [],
-                                          "repeated": bool(res.get("repeated"))})
-                # 回执留在会议详情里，前端发完立刻刷新那一段
-                res["notices"] = meetings.notices_for_meeting(parts[0])
-                return self._json(res)
-
-            if len(parts) == 3 and parts[1] == "notice" and parts[2] == "export":
-                scope, allowed, why = self._require(authz.MEETING_NOTICE)
-                if not allowed:
-                    audit.user_event(scope.get("person") if scope else None, "access.denied",
-                                     target="meeting.notice_export", payload={"reason": why})
-                    return self._json({"ok": False, "error": why}, 403)
-                one = meetings.get(parts[0])
-                if one is None:
-                    return self._json({"ok": False, "error": "meeting_not_found"}, 404)
-                try:
-                    res = meeting_notice.export(
-                        one,
-                        issuer=str(body.get("issuer") or "").strip() or meeting_notice.DEFAULT_ISSUER,
-                        text=body.get("text") if isinstance(body.get("text"), str) else None,
-                    )
-                except OSError as exc:
-                    # 桌面被安全软件锁了、路径不存在、磁盘满 —— 如实报，别假装导出成功
-                    return self._json({"ok": False, "error": f"写入桌面失败：{exc}"}, 500)
-                audit.user_event(scope["person"], "meeting.notice_export",
-                                 target=one.get("id"), payload={"path": res.get("path")})
-                return self._json({
-                    "ok": True,
-                    "path": res.get("path"),
-                    "filename": res.get("filename"),
-                    "warnings": res.get("warnings") or [],
-                })
-
-            if len(parts) == 2 and parts[1] == "parse":
-                return self._parse_meeting(parts[0], body)
-            if len(parts) == 2 and parts[1] == "minutes":
-                return self._meeting_minutes(parts[0], body)
-            if len(parts) == 2 and parts[1] == "wemeet":
-                return self._wemeet_apply(parts[0], body)
-            if len(parts) == 2 and parts[1] == "commit":
-                # 议定事项落库也是写操作，需登录 + 领导权限。
-                scope, allowed, why = self._require(authz.MEETING_COMMIT)
-                if not allowed:
-                    audit.user_event(scope.get("person") if scope else None, "access.denied",
-                                     target="meeting.commit_items", payload={"reason": why})
-                    return self._json({"ok": False, "error": why}, 403)
-                result = meetings.commit(parts[0], body.get("item_ids") or [], actor=scope["person"])
-                audit.user_event(scope["person"], "meeting.commit_items",
-                                 target=parts[0], payload={"ok": result.get("ok")})
-                return self._json(result, 200 if result.get("ok") else 409)
+            if path == "/api/meetings" or path.startswith("/api/meetings/"):
+                return self._post_meeting(path, body)
 
             self.send_error(404)
         except ValueError as exc:
@@ -3197,6 +3089,120 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
             self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 500)
+
+    def _post_meeting(self, path: str, body: dict) -> None:
+        # ---- 会议助手 ----
+        if path == "/api/meetings":
+            # 建会议（粘纪要）是写操作，需登录 + 领导权限。
+            scope, allowed, why = self._require(authz.MEETING_COMMIT)
+            if not allowed:
+                audit.user_event(scope.get("person") if scope else None, "access.denied",
+                                 target="meeting.create", payload={"reason": why})
+                return self._json({"ok": False, "error": why}, 403)
+            meeting = meetings.create(
+                title=str(body.get("title") or ""),
+                text=str(body.get("text") or ""),
+                held_at=str(body.get("held_at") or ""),
+                host=str(body.get("host") or ""),
+                attendees=body.get("attendees") or [],
+                source=str(body.get("source") or "manual"),
+            )
+            audit.user_event(scope["person"], "meeting.create",
+                             target=meeting.get("id"), payload={"ok": True})
+            return self._json({"ok": True, "meeting": meetings.brief(meeting)})
+
+        parts = _parts(path, "/api/meetings/")
+        if len(parts) == 3 and parts[1] == "notice" and parts[2] == "send":
+            scope, allowed, why = self._require(authz.MEETING_NOTICE)
+            if not allowed:
+                audit.user_event(scope.get("person") if scope else None, "access.denied",
+                                 target="meeting.notice_send", payload={"reason": why})
+                return self._json({"ok": False, "error": why}, 403)
+            one = meetings.get(parts[0])
+            if one is None:
+                return self._json({"ok": False, "error": "meeting_not_found"}, 404)
+            issuer = str(body.get("issuer") or "").strip() or meeting_notice.DEFAULT_ISSUER
+            built = meeting_notice.build(one, issuer=issuer)
+            # 正文以页面上改过的那版为准。没带这个键（脚本调用）才用系统原稿；
+            # 带了但是空的，就是人把正文删干净了，不能悄悄换回原稿替他发出去。
+            raw = body.get("text")
+            if raw is None and "text" not in body:
+                text = built["text"]
+            elif isinstance(raw, str):
+                text = raw
+            else:
+                return self._json({"ok": False, "error": "通知正文必须是文本。"}, 400)
+            sender = people.meta(scope["person"])
+            res = meetings.send_notice(
+                parts[0],
+                text=text,
+                title=built["title"],
+                issuer=issuer,
+                held_at=one.get("held_at") or "",
+                place=one.get("place") or "",
+                by=scope["person"],
+                by_name=str(sender.get("name") or scope["person"]),
+            )
+            if not res.get("ok"):
+                if res.get("error") == "meeting_not_found":
+                    return self._json(res, 404)
+                # 正文空着不是冲突，是请求本身不对
+                return self._json(res, 400 if str(res.get("error") or "").startswith("通知正文") else 409)
+            n = res.get("notice") or {}
+            audit.user_event(scope["person"], "meeting.notice_send", target=parts[0],
+                             payload={"notice": n.get("id"), "to": n.get("total"),
+                                      "uncovered": n.get("uncovered") or [],
+                                      "repeated": bool(res.get("repeated"))})
+            # 回执留在会议详情里，前端发完立刻刷新那一段
+            res["notices"] = meetings.notices_for_meeting(parts[0])
+            return self._json(res)
+
+        if len(parts) == 3 and parts[1] == "notice" and parts[2] == "export":
+            scope, allowed, why = self._require(authz.MEETING_NOTICE)
+            if not allowed:
+                audit.user_event(scope.get("person") if scope else None, "access.denied",
+                                 target="meeting.notice_export", payload={"reason": why})
+                return self._json({"ok": False, "error": why}, 403)
+            one = meetings.get(parts[0])
+            if one is None:
+                return self._json({"ok": False, "error": "meeting_not_found"}, 404)
+            try:
+                res = meeting_notice.export(
+                    one,
+                    issuer=str(body.get("issuer") or "").strip() or meeting_notice.DEFAULT_ISSUER,
+                    text=body.get("text") if isinstance(body.get("text"), str) else None,
+                )
+            except OSError as exc:
+                # 桌面被安全软件锁了、路径不存在、磁盘满 —— 如实报，别假装导出成功
+                return self._json({"ok": False, "error": f"写入桌面失败：{exc}"}, 500)
+            audit.user_event(scope["person"], "meeting.notice_export",
+                             target=one.get("id"), payload={"path": res.get("path")})
+            return self._json({
+                "ok": True,
+                "path": res.get("path"),
+                "filename": res.get("filename"),
+                "warnings": res.get("warnings") or [],
+            })
+
+        if len(parts) == 2 and parts[1] == "parse":
+            return self._parse_meeting(parts[0], body)
+        if len(parts) == 2 and parts[1] == "minutes":
+            return self._meeting_minutes(parts[0], body)
+        if len(parts) == 2 and parts[1] == "wemeet":
+            return self._wemeet_apply(parts[0], body)
+        if len(parts) == 2 and parts[1] == "commit":
+            # 议定事项落库也是写操作，需登录 + 领导权限。
+            scope, allowed, why = self._require(authz.MEETING_COMMIT)
+            if not allowed:
+                audit.user_event(scope.get("person") if scope else None, "access.denied",
+                                 target="meeting.commit_items", payload={"reason": why})
+                return self._json({"ok": False, "error": why}, 403)
+            result = meetings.commit(parts[0], body.get("item_ids") or [], actor=scope["person"])
+            audit.user_event(scope["person"], "meeting.commit_items",
+                             target=parts[0], payload={"ok": result.get("ok")})
+            return self._json(result, 200 if result.get("ok") else 409)
+
+        self.send_error(404)
 
     # ---------------- DELETE ----------------
     def do_DELETE(self) -> None:

@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+import time
 import re
 import urllib.error
 import urllib.request
@@ -112,17 +114,19 @@ def _snapshot_files(source: str) -> list[Path]:
     d = SNAP_DIR / source
     if not d.is_dir():
         return []
-    return sorted(d.glob("*.json"), key=lambda p: p.name, reverse=True)
+    return sorted(d.glob("*.json"), key=lambda p: p.stem, reverse=True)
 
 
 def snapshots(source: str | None = None, limit: int = 5) -> list[dict[str, Any]]:
-    """已落盘的快照，新的在前。文件名即拉取日期（2026-12-04.json），排序不用读文件。"""
+    """已落盘的快照，新的在前。兼容按日期命名的旧文件。"""
     out: list[dict[str, Any]] = []
     for name in [source] if source else list(sources()):
         for p in _snapshot_files(name)[:limit]:
             try:
                 snap = json.loads(p.read_text(encoding="utf-8"))
             except (OSError, ValueError):
+                continue
+            if not isinstance(snap, dict):
                 continue
             snap.setdefault("source", name)
             snap.setdefault("file", p.name)
@@ -131,21 +135,37 @@ def snapshots(source: str | None = None, limit: int = 5) -> list[dict[str, Any]]
     return out
 
 
-def latest_snapshot(source: str) -> dict[str, Any] | None:
+def _annual_snapshots(source: str, year: int | None = None):
+    """按拉取时间逆序，每个业务年只取最后一次成功的发布。"""
+    seen = set()
     for p in _snapshot_files(source):
+        match = re.match(r"^\d{4}-\d{2}-\d{2}-\d+-(\d{4})-", p.stem)
+        if match and (match[1] in seen or (year is not None and match[1] != str(year))):
+            continue
         try:
             snap = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
+        metrics = snap.get("metrics") if isinstance(snap, dict) else None
+        if not isinstance(metrics, dict) or not any(metrics.values()):
+            continue
+        key = str(snap.get("year") or p.stem[:4])
+        if key in seen or (year is not None and key != str(year)):
+            continue
+        seen.add(key)
         snap.setdefault("source", source)
         snap.setdefault("file", p.name)
-        return snap
-    return None
+        yield snap
 
 
-def _snapshot_for(code: str) -> dict[str, Any] | None:
+def latest_snapshot(source: str, year: int | None = None) -> dict[str, Any] | None:
+    return next(_annual_snapshots(source, year), None)
+
+
+def _snapshot_for(code: str, period: str = "") -> dict[str, Any] | None:
     src = metric_rule(code).get("source")
-    return latest_snapshot(src) if src else None
+    year = int(period[:4]) if period and period[:4].isdigit() else None
+    return latest_snapshot(src, year) if src else None
 
 
 def _write_snapshot(snap: dict[str, Any]) -> Path:
@@ -153,8 +173,17 @@ def _write_snapshot(snap: dict[str, Any]) -> Path:
     d = SNAP_DIR / src
     d.mkdir(parents=True, exist_ok=True)
     stamp = str(snap.get("pulled_at") or "")[:10] or date.today().isoformat()
-    path = d / f"{stamp}.json"
-    path.write_text(json.dumps(snap, ensure_ascii=False, indent=2), encoding="utf-8")
+    fd, name = tempfile.mkstemp(dir=d, prefix=f"{stamp}-{time.time_ns()}-{snap['year']}-", suffix=".tmp")
+    tmp = Path(name)
+    path = tmp.with_suffix(".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(snap, out, ensure_ascii=False, indent=2)
+            out.flush()
+            os.fsync(out.fileno())
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
     return path
 
 
@@ -231,12 +260,11 @@ def _auth_headers(src: dict[str, Any]) -> dict[str, str]:
     return {str(auth.get("name") or "Authorization"): f"{auth.get('prefix') or ''}{token}"}
 
 
-def _fetch_rows(src_name: str, ep_name: str) -> list[dict[str, Any]]:
+def _fetch_rows(src_name: str, ep_name: str, year: int) -> list[dict[str, Any]]:
     """拉一张表。失败直接抛 —— 由 refresh 统一兜住，别在这里吞成空列表：
     空列表会被下游当成「这个月没数据」，和「接口挂了」是两件事。"""
     src = sources()[src_name]
     ep = (src.get("endpoints") or {})[ep_name]
-    year = _ctx_year.get(src_name) or date.today().year
     params = "&".join(
         f"{k}={str(v).replace('{year}', str(year))}" for k, v in (ep.get("params") or {}).items()
     )
@@ -265,9 +293,7 @@ def _fetch_rows(src_name: str, ep_name: str) -> list[dict[str, Any]]:
     raise RuntimeError(f"{src_name}.{ep_name} 取数失败：{last}")
 
 
-# 拉数时的年份上下文。用模块级变量而不是层层传参：`_fetch_rows` 的签名要能被
-# 替换成 fixture 读取器，多一个参数会让替换方也得实现它。
-_ctx_year: dict[str, int] = {}
+
 
 
 # --------------------------------------------------------------------------
@@ -606,12 +632,10 @@ def refresh(
     if derive is None:
         return {"ok": False, "error": "no_deriver", "message": f"{source} 还没有聚合口径，先写 _derive_{source}()"}
 
-    _ctx_year[source] = year
-    fetch = fetcher or _fetch_rows
     raw: dict[str, list[dict[str, Any]]] = {}
     try:
         for ep_name in (src.get("endpoints") or {}):
-            raw[ep_name] = fetch(source, ep_name)
+            raw[ep_name] = fetcher(source, ep_name) if fetcher else _fetch_rows(source, ep_name, year)
     except Exception as exc:  # noqa: BLE001
         # 一个接口挂掉就整批不出数：三张表凑不齐，算出来的完成率是错的，
         # 而错的数比没有数危险。
@@ -623,8 +647,6 @@ def refresh(
             "message": str(exc),
             "pulled_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         }
-    finally:
-        _ctx_year.pop(source, None)
 
     got = derive(raw, src, year)
     snap = {
@@ -638,11 +660,16 @@ def refresh(
         "totals": got.get("totals") or {},
         "warnings": got.get("warnings") or [],
     }
+    if not any(snap["metrics"].values()):
+        snap["ok"] = False
+        return snap
     if write:
         try:
             snap["file"] = _write_snapshot(snap).name
         except OSError as exc:
             snap["warnings"] = list(snap["warnings"]) + [f"快照写盘失败：{exc}"]
+            snap["ok"] = False
+            return snap
         reset_cache()
     snap["ok"] = bool(snap["metrics"])
     return snap
@@ -658,15 +685,15 @@ def periods_of(code: str) -> list[str]:
     rule = metric_rule(code)
     if not enabled() or not rule:
         return []
-    snap = _snapshot_for(code)
-    if not snap:
+    if not rule.get("source"):
         return []
-    return sorted((snap.get("metrics") or {}).get(code) or {})
+    return sorted({period for snap in _annual_snapshots(rule["source"])
+                   for period in (snap["metrics"].get(code) or {})})
 
 
 def real_period_value(code: str, period: str) -> dict[str, Any] | None:
     """某期真数。形状对齐 realdata.REAL_PERIOD 的记录，另带分子分母便于对账。"""
-    snap = _snapshot_for(code)
+    snap = _snapshot_for(code, period)
     if not snap:
         return None
     row = ((snap.get("metrics") or {}).get(code) or {}).get(str(period or ""))
@@ -683,7 +710,7 @@ def real_period_value(code: str, period: str) -> dict[str, Any] | None:
 def real_period_source(code: str, period: str) -> dict[str, Any] | None:
     """出处三件套。部门、报表名取配置，披露时间取快照拉取日 —— 接口数没有
     「发布日」这个概念，能说清的是「哪天从哪个接口拉到」。"""
-    snap = _snapshot_for(code)
+    snap = _snapshot_for(code, period)
     if not snap:
         return None
     rule = metric_rule(code)
