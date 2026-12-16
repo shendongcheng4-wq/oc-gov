@@ -9271,7 +9271,12 @@ async function showMetric(code) {
 // 「每个人」这层是**演示身份**：没有登录，身份 id 存 localStorage，靠请求头带给后端。
 // 后端只认 core/people.py 里那三个 id，未知 id 一律回落市长。
 const PID = {
-  get: () => localStorage.getItem("ocgov.person") || "mayor",
+  get: () => {
+    const pid = localStorage.getItem("ocgov.person");
+    const snapshot = window.__OFFLINE__;
+    if (snapshot && !snapshot.people.includes(pid)) return snapshot.person;
+    return pid || "mayor";
+  },
   set: (v) => localStorage.setItem("ocgov.person", v),
 };
 // 登录态（session）：后端签发的凭据，写操作靠它证明身份，不是靠「我在请求头里写我是谁」。
@@ -9464,7 +9469,7 @@ function renderIdMenu() {
     { sep: 1 },
   ];
   // 已登录才显示「登出」：未登录时右上角是「登录」按钮，没有可登出的会话。
-  if (AUTHD) {
+  if (AUTHD && !window.__OFFLINE__) {
     items.push({ id: "logout", icon: "power", name: "登出", cls: "danger" });
   }
   items.push({ id: "reset", icon: "power", name: "重置本机偏好", cls: "danger" });
@@ -9475,11 +9480,11 @@ function renderIdMenu() {
 
 function acctIdCard(p) {
   // authed 是「当前 session 是否有效」的缓存，renderIdMenu 前由 refreshAuth 更新
-  const who = AUTHD ? "已登录" : "只读访客 · 未登录";
+  const who = window.__OFFLINE__ ? "离线只读" : (AUTHD ? "已登录" : "只读访客 · 未登录");
   return `<div class="acct-id">
       <div class="acct-av">${esc(p.avatar || "市")}</div>
       <div class="acct-who"><b>${esc(p.name)}</b><span>${esc(p.scope || "")} · ${who}</span></div>
-      <button class="acct-swap" id="acctSwap">${AUTHD ? "切换" : "登录"}</button>
+      <button class="acct-swap" id="acctSwap" ${window.__OFFLINE__ ? "hidden" : ""}>${AUTHD ? "切换" : "登录"}</button>
     </div>`;
 }
 

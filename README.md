@@ -991,8 +991,10 @@ initialize ─► tools/list ─► tools/call          （JSON-RPC over HTTP，
 ## 离线快照：一个不带模型的 html（`tools/export_offline.py`）
 
 ```
-python tools/export_offline.py                 # 连历史会话一起烤进去
-python tools/export_offline.py --no-threads    # 外发用这个
+python tools/export_offline.py --person mayor --no-threads
+python tools/export_offline.py --people secretary,bureau --no-threads
+python tools/export_offline.py --demo --out dist/demo.html
+node tests/offline_shim_check.js dist/demo.html
 ```
 
 产出一份 `dist/ai-mayor-offline-<时间>.html`，双击就开：不装 Python、不起服务、不配模型、不联网。给出去汇报、归档、递给没装环境的人，都靠它。
@@ -1007,9 +1009,11 @@ python tools/export_offline.py --no-threads    # 外发用这个
 
 能用的：罗盘与五块看板、点数字查口径/走势/来源、督办台账与逐条详情、知识库、会议助手、个人工作台、主题与身份切换。不能用的：问数、签收/催办/建会/保存 —— 要这些回工作台。
 
-取数走的是真服务（临时端口 + `Handler`），所以快照里的字段和线上一致，不是直接调 `workbench.xxx()` 拼的。**默认把名录里的身份各取一份**（`--person` 只烤一个、`--people mayor,secretary` 指定几个），垫片按请求头 `X-Person-Id` 分人答 —— 日程、工作台、会话、指示都按身份算，只烤一个人，切到秘书看到的会是市长的日历，这种"看起来对、其实是别人"的错在这份文件里没法自查。完全一样的（罗盘、指标、督办这些全市口径）抽到 `common` 里只存一遍，所以多一个身份只多百来 KB。**名录现在有 32 个身份**（4 个演示身份 + 28 个单位账号，见「责任单位的身份」一节）：烤全量会明显变大，做演示快照时通常用 `--people mayor,vmayor,bureau,secretary` 只烤四个演示身份。**默认连历史会话正文一起带走**，脚本会提示一句；外发前加 `--no-threads`。
+导出本地工作台数据时，先正常启动过一次工作台以初始化账号。导出器在本机临时端口启动服务，逐个提示输入所选身份的口令，通过登录接口取数，每个身份采集完成即退出。省略身份参数会遍历整个名录。个人工作台或日程缺失、返回身份不匹配都会中止导出。登录口令、登录凭据和在线模型配置不进入快照。
 
-垫片本身没有别处可对照，所以单独钉了一份自检：`node tests/offline_shim_check.js dist/xxx.html`（验秘书的日程里确实有领导交办、局长的是另一份、写接口仍回 501、真检索仍诚实报缺）。
+**文件持有者可以查看文件中所有身份的内容。** 顶栏选择器用于切换已导出的视图。请只选择确实需要的身份。默认包含历史会话，使用 `--no-threads` 可省略会话，日程、工作台和其他业务记录仍会保留。
+
+**离线自检请用 `--demo`。** 此模式在独立的临时目录中创建四个演示身份，给秘书安排一件两天后到期的示例交办，不读取现有业务库。导出后使用上面的 Node 命令验证 9 项行为。实际工作台的交办数量随业务变化，不要求与演示样例相同。
 
 ## 生成内容标识：AI 产出的东西要能认出来（GB 45438—2025）
 

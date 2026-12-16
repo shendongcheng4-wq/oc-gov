@@ -1,8 +1,8 @@
 #!/usr/bin/env python
 """离线快照导出：把工作台此刻的数据烤进一个自包含 html，双击就能看。
 
-    python tools/export_offline.py
-    python tools/export_offline.py --no-threads --out dist/demo.html
+    python tools/export_offline.py --person mayor --no-threads
+    python tools/export_offline.py --demo --out dist/demo.html
 
 做法不是另写一套页面 —— 那等于分叉出一份会过时的界面。这里拿正在用的
 `app/web/index.html` 原文，在它前面插一段「接口垫片」：所有 /api/* 请求
@@ -30,6 +30,11 @@
 from __future__ import annotations
 
 import argparse
+import getpass
+import os
+import shutil
+import tempfile
+from contextlib import contextmanager
 import json
 import re
 import sys
@@ -37,21 +42,19 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "app"
 
-sys.path.insert(0, str(APP))
-import main as srv  # noqa: E402  —— main 自己会把 core / metrics / meeting 塞进 sys.path
-
+DEMO_PEOPLE = ["mayor", "vmayor", "bureau", "secretary"]
 WEB_INDEX = APP / "web" / "index.html"
 
 
 # ---------------------------------------------------------------- 起服务
-def _boot() -> ThreadingHTTPServer:
+def _boot(srv) -> ThreadingHTTPServer:
     """在随机端口起一个真服务，靠它取数。
 
     不直接调 workbench.xxx()：那样只能拿到函数返回值，拿不到 handler 层的
@@ -64,9 +67,34 @@ def _boot() -> ThreadingHTTPServer:
     return httpd
 
 
-def _fetch(port: int, path: str, person: str, method: str = "GET") -> tuple[int, str, str]:
+@contextmanager
+def _signed_in(port: int, person: str, password: str):
+    """只在采集该身份期间使用登录结果，登录和退出响应不写入快照。"""
+    base = f"http://127.0.0.1:{port}/api/auth"
+    req = urllib.request.Request(
+        base + "/login", data=json.dumps({"person": person, "password": password}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as response:
+            sid = (json.load(response).get("session") or {}).get("sid")
+    except urllib.error.HTTPError as exc:
+        raise SystemExit(f"{person} 登录失败（HTTP {exc.code}），未导出。") from None
+    if not sid:
+        raise SystemExit(f"{person} 登录未成功，未导出。")
+    try:
+        yield sid
+    finally:
+        logout = urllib.request.Request(base + "/logout", data=b"{}", headers={
+            "Content-Type": "application/json", "Authorization": f"Bearer {sid}"})
+        with urllib.request.urlopen(logout, timeout=20):
+            pass
+
+
+def _fetch(port: int, path: str, sid: str = "", method: str = "GET") -> tuple[int, str, str]:
     req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method)
-    req.add_header("X-Person-Id", person)
+    if sid:
+        req.add_header("Authorization", f"Bearer {sid}")
     req.add_header("Accept", "application/json")
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
@@ -125,11 +153,10 @@ SHIM = r"""<script>
   function personOf(raw, init) {
     var pid = headerOf(raw, init, "X-Person-Id");
     if (!pid) {
-      /* 登录后前端换用 X-Session，但离线的会话是假的 —— 靠登录框选的人
-         记在 localStorage 里，这里读一把就够了。 */
+      /* 离线身份选择器将当前身份保存在本地。 */
       try { pid = localStorage.getItem("ocgov.person") || ""; } catch (e) { pid = ""; }
     }
-    if (pid && BYPERSON[pid]) return pid;
+    if (pid && Object.prototype.hasOwnProperty.call(BYPERSON, pid)) return pid;
     return META.person;
   }
   function pick(pid, key) {
@@ -222,11 +249,27 @@ SHIM = r"""<script>
     if (!bar) return;
     var s = document.createElement("span");
     s.className = "offline-badge";
-    s.textContent = "离线快照";
+    s.textContent = META.demo ? "离线演示" : "离线快照";
     s.title = "数据截至 " + META.generated + "（指标期次 " + META.period + "）。"
-            + "四个身份各存了一份快照，切身份看到的是那个人自己的数据。"
+            + "已收录 " + META.people.length + " 个身份。"
             + "不含模型，不能问数；写操作不可用。";
     bar.appendChild(s);
+    if (META.people.length > 1) {
+      var menu = document.createElement("select");
+      menu.id = "offlinePerson";
+      menu.setAttribute("aria-label", "切换快照身份");
+      var current = personOf(null, null);
+      var directory = JSON.parse(pick(current, "GET /api/people").b).people || [];
+      META.people.forEach(function (id) {
+        var p = directory.find(function (item) { return item.id === id; });
+        menu.add(new Option(p ? p.name : id, id, false, id === current));
+      });
+      menu.onchange = function () {
+        localStorage.setItem("ocgov.person", menu.value);
+        location.reload();
+      };
+      bar.appendChild(menu);
+    }
   };
 
   var css = document.createElement("style");
@@ -253,16 +296,18 @@ TAIL = r"""<script>
 
 # ---------------------------------------------------------------- 取数
 def _collect_one(
-    port: int, person: str, with_threads: bool, max_threads: int
+    port: int, person: str, with_threads: bool, max_threads: int, sid: str
 ) -> tuple[dict, dict]:
     """按某一个身份把该取的接口全取一遍。"""
+    import main as srv
+
     records: dict[str, dict] = {}
     stats: dict[str, int] = {}
 
     def take(path: str, label: str, method: str = "GET") -> dict | None:
-        status, ctype, text = _fetch(port, path, person, method)
+        status, _, text = _fetch(port, path, sid, method)
         if status != 200:
-            print(f"  ! [{person}] {label:<28} HTTP {status}  {text[:120]}")
+            print(f"  ! [{person}] {label:<28} HTTP {status}")
             return None
         key = f"{method} {path}"
         if key in records:
@@ -274,16 +319,24 @@ def _collect_one(
         except ValueError:
             return None
 
+    def required_personal(path: str, label: str):
+        result = take(path, label) or {}
+        if not result.get("ok") or (result.get("person") or {}).get("id") != person:
+            raise SystemExit(f"{person} 的{label}缺失或身份不匹配，未导出。")
+        return result
+
     # 首屏一次性要的
     ov = take("/api/overview", "城市罗盘")
     take("/api/health", "健康检查")
     take("/api/focus", "民情焦点")
-    take("/api/workspace", "个人工作台")
-    take("/api/people", "身份名录")
-    take("/api/auth/whoami", "登录态")
+    required_personal("/api/workspace", "个人工作台")
+    directory = take("/api/people", "身份名录") or {}
+    identity = take("/api/auth/whoami", "当前身份") or {}
+    if not directory.get("people") or not identity.get("authed") or identity.get("person") != person:
+        raise SystemExit(f"{person} 的身份信息不完整，未导出。")
     take("/api/experts", "参谋名单")
-    take("/api/models", "模型配置")
-    take("/api/models/resolved", "可选模型")
+    # 离线页只需要“未配置模型”的显示状态，不携带在线配置。
+    records["GET /api/models"] = {"s": 200, "b": '{"ready":false}', "ct": "application/json"}
     take("/api/plugins", "插件清单")
     take("/api/ask/examples", "首屏示例")
     take("/api/notify", "站内提醒")
@@ -317,7 +370,9 @@ def _collect_one(
     take("/api/rag/bases", "政策库清单")
     take("/api/briefdoc/options", "材料助手选项")
     take("/api/wenshu/options", "公文选项")
-    take("/api/schedule?days=14", "AI 日程")
+    agenda = required_personal("/api/schedule?days=14", "AI 日程")
+    if not isinstance(agenda.get("summary"), dict):
+        raise SystemExit(f"{person} 日程缺少摘要，未导出。")
 
     # 会议
     mt = take("/api/meetings", "会议清单")
@@ -335,12 +390,14 @@ def _collect_one(
             tid = t.get("id")
             if tid:
                 take(f"/api/threads/{tid}", "会话正文")
+    else:
+        records["GET /api/threads"] = {"s": 200, "b": '{"ok":true,"items":[]}', "ct": "application/json"}
 
     return records, {"ov": ov or {}, "stats": stats}
 
 
 def collect(
-    port: int, people: list[str], with_threads: bool, max_threads: int
+    port: int, people: list[str], with_threads: bool, max_threads: int, password_for
 ) -> tuple[dict, dict, dict]:
     """四个人各取一份，再把四份完全一样的抽出来只存一遍。
 
@@ -353,7 +410,8 @@ def collect(
     stats: dict[str, int] = {}
     for i, person in enumerate(people):
         print(f"  取数：{person}")
-        raw[person], info = _collect_one(port, person, with_threads, max_threads)
+        with _signed_in(port, person, password_for(person)) as sid:
+            raw[person], info = _collect_one(port, person, with_threads, max_threads, sid)
         if i == 0:
             ov = info["ov"]
         for k, v in info["stats"].items():
@@ -432,36 +490,72 @@ def build_html(common: dict, by_person: dict, meta: dict) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser(description="导出离线的单文件 AI 市长工作台（不含模型）")
     ap.add_argument("--out", default="", help="输出路径，默认 dist/ai-mayor-offline-<时间>.html")
-    ap.add_argument("--person", default="", help="只烤这个身份（默认四个身份全烤）")
+    ap.add_argument("--demo", action="store_true", help="使用隔离的示例数据，秘书含一件交办")
+    ap.add_argument("--person", default="", help="只导出这个身份（未指定时逐个登录名录中的身份）")
     ap.add_argument("--people", default="", help="逗号分隔的身份 id，如 mayor,secretary")
     ap.add_argument("--no-threads", action="store_true", help="不导出历史会话（外发前建议加）")
     ap.add_argument("--max-threads", type=int, default=12, help="最多带几条会话正文")
     args = ap.parse_args()
 
-    httpd = _boot()
-    port = httpd.server_address[1]
-    try:
-        # 身份名单以接口为准：加一个身份不用改这里
-        ids: list[str] = []
-        try:
-            _s, _c, txt = _fetch(port, "/api/people", "mayor")
-            ids = [str(p.get("id")) for p in _items(json.loads(txt)) if p.get("id")]
-        except Exception:  # noqa: BLE001
-            pass
-        if args.people:
-            want = [x.strip() for x in args.people.split(",") if x.strip()]
-        elif args.person:
-            want = [args.person]
-        else:
-            want = ids or ["mayor"]
-        people = [p for p in want if p in ids] if ids else want
-        if not people:
-            raise SystemExit(f"身份都不在名录里：{want}（名录：{ids}）")
+    if args.person and args.people:
+        ap.error("--person 和 --people 只能指定一个")
+    if args.demo:
+        # 一些输入是相对项目根目录的路径。演示只复制程序文件，在空目录中运行。
+        with tempfile.TemporaryDirectory(prefix="oc-gov-offline-") as temp:
+            root = Path(temp)
+            for folder in ("app", "core"):
+                for src in (ROOT / folder).rglob("*.py"):
+                    dest = root / src.relative_to(ROOT)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src, dest)
+            os.environ["OCGOV_DATA"] = str(root / "data")
+            os.environ.pop("OCGOV_PASSWORD", None)
+            args.no_threads = True
+            export(args, root)
+    else:
+        export(args, ROOT)
 
-        print(f"取数中（身份 {','.join(people)}，端口 {port}）…")
-        common, by_person, meta = collect(port, people, not args.no_threads, args.max_threads)
-    finally:
-        httpd.shutdown()
+
+def export(args, root: Path) -> None:
+    sys.path.insert(0, str(root / "app"))
+    import main as srv
+
+    demo_passwords = {}
+    if args.demo:
+        import store
+        if store.DATA_DIR.resolve() != (root / "data").resolve() or root == ROOT:
+            raise SystemExit("演示数据目录未隔离，已停止。")
+        demo_passwords = srv.credentials.bootstrap(DEMO_PEOPLE)
+        dr = srv.directives_mod
+        task = dict(title="整理会议材料", assignee_person="secretary",
+                    deadline=(dr.today() + timedelta(days=2)).isoformat(), standard="提交一份会议材料清单")
+        if not dr.issue("请秘书整理会议材料", [task], person="mayor")["ok"]:
+            raise SystemExit("无法初始化示例交办。")
+    elif not srv.credentials.has_records():
+        raise SystemExit("尚未初始化工作台账号。请先启动工作台，或使用 --demo 导出演示数据。")
+
+    def password_for(person):
+        if args.demo:
+            return demo_passwords[person]
+        return getpass.getpass(f"请输入 {person} 的工作台口令：")
+
+    with _boot(srv) as httpd:
+        port = httpd.server_address[1]
+        try:
+            status, _, txt = _fetch(port, "/api/people")
+            ids = [p["id"] for p in _items(json.loads(txt))] if status == 200 else []
+            available = DEMO_PEOPLE if args.demo else ids
+            selected = args.people or args.person
+            people = available
+            if selected:
+                people = list(dict.fromkeys(x.strip() for x in selected.split(",") if x.strip()))
+            if not people or any(p not in available or p not in ids for p in people):
+                raise SystemExit(f"请从可用身份中选择：{available}")
+            print(f"取数中（身份 {','.join(people)}，端口 {port}）…")
+            common, by_person, meta = collect(port, people, not args.no_threads, args.max_threads, password_for)
+            meta["demo"] = args.demo
+        finally:
+            httpd.shutdown()
 
     page = build_html(common, by_person, meta)
 
@@ -473,12 +567,14 @@ def main() -> None:
 
     size = out.stat().st_size / 1024
     print(f"\n已导出 {out}")
-    print(f"  {size:,.0f} KB · {meta['endpoints']} 个接口（{meta['common_endpoints']} 个四身份共用）"
+    print(f"  {size:,.0f} KB · {meta['endpoints']} 个接口（{meta['common_endpoints']} 个所选身份共用）"
           f" · 指标期次 {meta['period']} · 数据截至 {meta['generated']}")
+    if args.demo:
+        print("  这份快照使用临时示例数据，不含真实业务记录。")
     print(f"  身份：{'、'.join(people)}　各存一份，切身份看到的是那个人自己的日程与工作台。")
     if not args.no_threads:
         print("  含历史会话正文：外发前请过一眼，或加 --no-threads 重导。")
-    print("  双击打开即可，不需要服务、不需要模型、不联网。")
+    print("  双击打开即可，持有文件的人可以查看其中所有身份的内容。")
     print("  能做的：看罗盘与看板、点开指标查口径/走势/来源、翻督办台账与知识库、切身份看各自日程、切主题。")
     print("  不能做的：问数（不含模型）、任何写入（签收/催办/下发交办/保存）。")
 
