@@ -167,7 +167,7 @@ def _harness_fallback(question: str, result: dict, atts: list | None = None) -> 
     """
     if atts:
         return None
-    if not result.get("refused"):
+    if result.get("intent") == "web_search" or not result.get("refused"):
         return None
     if not harness_mod.available():
         return None
@@ -4707,6 +4707,8 @@ class Handler(BaseHTTPRequestHandler):
 
         这里刻意不吞「已停止」：那是用户主动的操作，得让上层落一条「已停止生成」。
         """
+        if not atts and rag_mod.summary_document(question):
+            return None  # 按命中文档原文生成摘要，交给 ask() 统一落用量与出处。
         if not agent_mod.available():
             return None
         try:
@@ -4777,6 +4779,7 @@ class Handler(BaseHTTPRequestHandler):
             if result is None:
                 result = ask_mod.ask(
                     question,
+                    web_fallback=True,
                     history=history,
                     model_ref=thread.get("model_ref"),
                     expert_ids=_expert_ids(body),
@@ -4897,6 +4900,7 @@ class Handler(BaseHTTPRequestHandler):
             if result is None:
                 result = ask_mod.ask(
                     question,
+                    web_fallback=True,
                     history=history,
                     model_ref=thread.get("model_ref"),
                     on_step=step,

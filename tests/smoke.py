@@ -4161,7 +4161,7 @@ def test_agent() -> None:
     # 所以断言按「基础工具集 ⊆ 实际」写，多出来的只允许是那两把只读工具。
     DIRECTIVE_TOOLS = {"draft_directive", "scan_directives"}
     BASE_TOOLS = {"list_metrics", "query_metric", "scan_oversight", "focus_topics",
-                  "search_knowledge", "clarify", "advance_item",
+                  "search_knowledge", "search_web", "clarify", "advance_item",
                   "draft_meeting", "draft_document", "compare_material",
                   "draft_directive", "scan_directives"}
     WEMEET_TOOLS = {"wemeet_meetings", "wemeet_transcript"}
@@ -4180,6 +4180,26 @@ def test_agent() -> None:
          if n not in ((BASE_TOOLS - {"advance_item"}) | WEMEET_TOOLS)] == ["advance_item"],
         str(schema_names),
     )
+
+    # 联网答案和可点开的出处必须来自同一条搜索结果。
+    from io import BytesIO
+    from unittest.mock import patch
+    import websearch
+
+    rss = ("<rss><channel><item><title>测试公报</title><description>统计值为 123。</description>"
+           "<link>https://example.org/report</link></item></channel></rss>").encode()
+    with patch.object(websearch, "urlopen", return_value=BytesIO(rss)):
+        web_text, part = agent_mod._run_tool(
+            "search_web", {"query": "公开统计"}, question="公开统计", person_id=None, today=date.today()
+        )
+    reply = agent_mod._assemble(question="公开统计", text=web_text, parts=[part],
+                                trace=[], model=None, usage={})
+    check("网页摘要带回对应的原文链接", "123" in web_text
+          and reply["sources"][0]["url"] == "https://example.org/report"
+          and reply["sources"][0]["report"] == "测试公报", web_text)
+    with patch.object(websearch, "urlopen", side_effect=TimeoutError()):
+        msg, sources = websearch.search("公开统计")
+    check("联网超时给出提示", "暂时不可用" in msg and not sources, msg)
 
     # 民情焦点是「对话 → 焦点 → 会议 → 督办」这条链的第一环。两个坑都在实测里
     # 咬过人：① 没有这个工具时，模型会拿 12345 按期办结率顶替 —— 办结率是效率

@@ -3794,6 +3794,8 @@ html.ask-fold .ask-rail{display:flex}
 :root[data-theme="dark"] .kpi .yoy i{color:#8e9db2}
 :root[data-theme="dark"] .kpi-bd .kpi-meta{color:#6f7f95}
 
+.ai-body > h4 { font-size: 1em; margin: 12px 0 4px; }
+.ai-body > h4:first-child { margin-top: 0; }
 </style>
 <script>
   // 在解析 <body> 之前判定嵌入状态，避免顶栏闪一下
@@ -6049,6 +6051,8 @@ function srcCode(s) {
      cut true = 用户停在这一步（不是失败，但也没走完）
    注意 ms 缺失和 ms=0 是两件事：前者是"还没结束/不适用"，后者是"瞬间完成"。 */
 const STEP_TOOL_CN = {
+  summarize_document: "读取知识库文档并总结",
+  search_web: "检索互联网",
   list_metrics: "列出可用指标",
   query_metric: "查询指标数据",
   scan_oversight: "扫督办台账",
@@ -6215,6 +6219,28 @@ function stageTracker() {
   };
 }
 
+// 使用接口返回的指标定义和期次，历史回放与 Markdown 导出共用。
+function querySections(r) {
+  const sources = r.sources || [];
+  const records = r.knowledge?.length || r.rag?.length;
+  const web = sources.some(s => s.kind === "web") || r.intent === "web_search";
+  if (!(sources.length || records || web || r.refused)) return null;
+
+  const text = String(r.headline || "");
+  const parts = text.split(/\n\s*(?:\*\*)?数据口径[：:]\s*(?:\*\*)?/);
+  const conclusion = parts[0].replace(/^结论[：:]\s*/, "").trim();
+  const scope = parts.slice(1).join("\n").trim();
+  const rows = (r.sources || []).filter(s => s.definition).map(s =>
+    [s.period, s.definition].filter(Boolean).join(" · "));
+  if (scope) rows.unshift(scope);
+  if (!rows.length) {
+    if (web && sources.length) rows.push("依据公开网页摘要，适用范围以所列原文为准。");
+    else if (records || sources.length) rows.push("依据本次检索到的本地资料，适用范围以原文为准。");
+    else rows.push("当前资料不足以确认所问数据的口径。");
+  }
+  return { conclusion, scope: [...new Set(rows)] };
+}
+
 function aiBubble(r, ref) {
   // 收藏星号。只认后端给的消息 id：拿不到 id 就不画 —— 点了收藏哪一条都说不清，
   // 而收藏夹里躺一条"不知道是什么"的条目比没有这个功能更糟。
@@ -6230,7 +6256,11 @@ function aiBubble(r, ref) {
 
   // 一行一个指标：报表 / 部门 / 披露日 三个胶囊共用同一个 data-src，
   // 点哪个都打开同一个口径抽屉（用户不会去分辨该点哪一个）。
+  const sections = querySections(r);
   const srcs = (r.sources || []).map((s) => {
+    if (s.kind === "web" && /^https?:\/\//i.test(s.url || "")) {
+      return `<div class="src-row"><a class="src-pill" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">互联网来源 · ${esc(s.report)}（${esc(s.department)}）</a></div>`;
+    }
     const code = srcCode(s);
     const hit = code
       ? ` data-src="${esc(code)}" role="button" tabindex="0" title="查看口径与出处"`
@@ -6576,7 +6606,9 @@ function aiBubble(r, ref) {
   return `
     <div class="ai-tag"><i>AI</i>${esc(plannerLabel())}${altNav}${star}${copyBtn}${expBtn}${regenBtn}</div>
     <div class="ai-body">
-      <div>${r.headline_html || esc(r.headline)}</div>
+      ${sections ? "<h4>结论</h4>" : ""}
+      <div style="white-space:pre-line">${sections ? esc(sections.conclusion) : r.headline_html || esc(r.headline)}</div>
+      ${sections ? `<h4>数据口径</h4><div class="notes">${sections.scope.map(line => `<div>${esc(line)}</div>`).join("")}</div>` : ""}
       ${r.detail ? `<div style="margin-top:6px;color:var(--muted);font-size:12px">${esc(r.detail)}</div>` : ""}
       ${factsBlock}
       ${brkBlock}
@@ -6588,13 +6620,15 @@ function aiBubble(r, ref) {
       ${dirBlock(r, ref)}
       ${dirRowsBlock(r)}
       ${docBlock(r.doc_draft, ref)}
-      ${kbBlock(r.knowledge)}
-      ${ragBlock(r.rag)}
       ${dymBlock}
       ${sugBlock}
       ${notesBlock}
       ${evBlock}
+      ${sections ? "<h4>出处</h4>" : ""}
+      ${kbBlock(r.knowledge)}
+      ${ragBlock(r.rag)}
       ${srcs ? `<div class="ai-src">${srcs}</div>` : ""}
+      ${sections && !srcs && !r.knowledge?.length && !r.rag?.length ? "暂无可核实的出处。" : ""}
       ${stepsBlock}
       ${traceBlock}
       ${usageBlock}
@@ -7653,8 +7687,11 @@ function answerMd(r, question, stamp) {
   L.push(`> **${AIGC_TEXT}**`, "");
   if (question) L.push(`**提问**：${question}`, "");
 
-  const body = mdFromHtml(r.headline_html || r.headline || "");
+  const sections = querySections(r);
+  const body = sections ? sections.conclusion : mdFromHtml(r.headline_html || r.headline || "");
+  if (sections) L.push("**结论**", "");
   if (body) L.push(body, "");
+  if (sections) L.push("**数据口径**", "", ...sections.scope.map(line => `- ${line}`), "");
   if (r.detail) L.push(`> ${r.detail}`, "");
 
   const facts = r.facts || [];
@@ -7673,11 +7710,12 @@ function answerMd(r, question, stamp) {
 
   // 出处按行去重：同一指标的报表/部门/披露日会重复出现三次，导出来像刷屏
   const src = r.sources || [];
+  if (sections && !src.length) L.push("**出处**", "", ...(r.knowledge || []).map(h => h.title), ...(r.rag || []).map(h => h.doc_name), ...(r.knowledge?.length || r.rag?.length ? [] : ["暂无可核实的出处。"]), "");
   if (src.length) {
     const seen = new Set();
     const lines = [];
     src.forEach((s) => {
-      const line = [s.report, s.department, s.published_at ? `披露 ${s.published_at}` : ""]
+      const line = [s.report, s.department, s.kind === "web" ? s.url : "", s.published_at ? `披露 ${s.published_at}` : ""]
         .filter(Boolean).join(" · ");
       if (line && !seen.has(line)) { seen.add(line); lines.push(`- ${line}`); }
     });

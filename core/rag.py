@@ -1270,6 +1270,30 @@ def browse_documents() -> list[dict[str, Any]]:
     return out
 
 
+def summary_document(question: str) -> dict[str, Any] | None:
+    """摘要请求中省略的标题字词可跳过，但留下的字必须按顺序匹配同一篇标题。"""
+    if not re.search(r"总结|概括|归纳|梳理|摘要|要点", question):
+        return None
+    quoted = re.search(r"《([^》]+)》", question)
+    topic = quoted.group(1) if quoted else re.sub(
+        r"请帮我|请你|帮我|总结|概括|归纳|梳理|提炼|一下|这篇文章|这份文件|主要内容|主要|核心|要点|摘要", "", question
+    )
+    topic = re.sub(r"[^\w]", "", topic).strip("请的").casefold()
+    if len(topic) < 4:
+        return None
+    candidates = {}
+    for doc in browse_documents():
+        name = re.sub(r"[^\w]", "", Path(doc["name"]).stem).casefold()
+        letters = iter(name)
+        if all(c in letters for c in topic):
+            candidates.setdefault(name, doc)
+    if topic in candidates:
+        return candidates[topic]
+    if len(candidates) == 1:
+        return next(iter(candidates.values()))
+    return None
+
+
 def preview_chunks(kb_id: str, doc_id: str, limit: int = 3) -> list[str]:
     """取一篇文档开头的若干块，给清单页做预览。
 

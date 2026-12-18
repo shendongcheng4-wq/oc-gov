@@ -267,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fetch", action="store_true", help="抓正文并落盘")
     ap.add_argument("--import", dest="do_import", action="store_true", help="落盘后直接入库")
     ap.add_argument("--dry-run", action="store_true", help="只列出新条目，不抓正文")
-    ap.add_argument("--due", type=int, default=0, help="距上次成功不足 N 小时就跳过")
+    ap.add_argument("--due", type=float, default=0, help="距上次成功不足 N 小时就跳过")
     args = ap.parse_args(argv)
 
     sites = list(SOURCES) if args.site == "all" else [args.site]
