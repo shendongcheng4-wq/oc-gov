@@ -600,6 +600,21 @@ def _wants_matter(question: str) -> bool:
     return any(w in str(question or "") for w in _MATTER_WORDS)
 
 
+# 文档型问法：要的是上传文档里的要点，不是系统内部某场会的记录。
+# 「十五五」这类政策热词在两处都出现，会议记录可能靠语义相似被误召回；
+# 遇到这类问法且内部只命中会议/议定时，先让资料库试一次（见 ask 的兜底顺序）。
+_DOC_SUMMARY_WORDS = ("总结", "要点", "梳理", "概括", "提炼", "归纳", "解读", "主要内容", "核心内容")
+
+
+def _wants_doc_summary(question: str) -> bool:
+    return any(w in str(question or "") for w in _DOC_SUMMARY_WORDS)
+
+
+def _only_meeting_records(kb: dict[str, Any]) -> bool:
+    ks = kb.get("knowledge") or []
+    return bool(ks) and all(h.get("kind") in ("meeting", "decision") for h in ks)
+
+
 def _order_guard(
     question: str, kb: dict[str, Any], trace: list[dict[str, Any]], *, team: bool = False
 ) -> dict[str, Any] | None:
@@ -1478,10 +1493,19 @@ def _ask_impl(
     # 放在这里而不是更前面，是为了不抢问数的路：只要命中了指标，就该走取数和出处那一套，
     # 知识库不该有机会把「9 月工业增速多少」解释成一段口径说明。
     kb_miss = None
+    kb_fallback = None
     if not hits:
         person = people_mod.meta(person_id)
         kb = knowledge_mod.answer(question, person)
-        if not kb["refused"]:
+        # 问的是「总结/梳理文档要点」这类资料库问题，内部又只命中了会议/议定
+        # 这类容易被「十五五」等政策热词误触发的弱记录时，先让资料库试一次；
+        # 查到原文用原文，查不到再退回这条记录。口径、督办不受影响。
+        defer_to_rag = (
+            not kb["refused"]
+            and _wants_doc_summary(question)
+            and _only_meeting_records(kb)
+        )
+        if not kb["refused"] and not defer_to_rag:
             guarded = _order_guard(question, kb, trace, team=team)
             if guarded is not None:
                 return guarded
@@ -1489,7 +1513,10 @@ def _ask_impl(
             for i, step in enumerate(kb["trace"], 1):
                 step["step"] = i
             return kb
-        kb_miss = kb
+        if not kb["refused"]:
+            kb_fallback = kb
+        else:
+            kb_miss = kb
 
     # 事项类问题要抢在问数前面。
     #
@@ -1577,6 +1604,15 @@ def _ask_impl(
                 "notes": notes,
                 "trace": trace,
             }
+        if kb_fallback is not None:
+            # 资料库没查到，退回刚才命中的内部记录（别掉进拒答）
+            guarded = _order_guard(question, kb_fallback, trace, team=team)
+            if guarded is not None:
+                return guarded
+            kb_fallback["trace"] = trace + kb_fallback["trace"]
+            for i, step in enumerate(kb_fallback["trace"], 1):
+                step["step"] = i
+            return kb_fallback
 
     # 拒答：不编
     if not hits:

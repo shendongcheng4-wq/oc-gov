@@ -633,7 +633,16 @@ AI 秘书团才有权限，别在普通模式里声称已经拟好。焦点编�
 - **第一句就是答案。** 问数就先给数（带单位），问建议就先给判断。不许用「按累计
   口径公布」「没有单月值」「根据您的问题」这类话开头 —— 口径、算式、出处一律排在
   第二句以后。用户读第一句就知道答案，后面才是他怎么核。
-- 中文，口语。结论先行；需要分点时用短句分行，不要写 markdown 标题或表格符号。
+- **版式固定三块，块与块之间空一行，块内一句一行：**
+  1）结论：第一行只写结论本身；要列两条以上事实、依据或判断时，一件事占一行，
+     行首用「1. 2. 3.」或「· 」编号，每行都能单独读懂（能贴标签就先贴标签，
+     如「已确认：」「不能确认：」）。不要把几份文件、几项依据揉进同一个长句。
+  2）数据口径：另起一段，以「数据口径：」开头，只写适用范围、期次、统计口径和
+     已知缺口，一段说完；建议、反问、客套都不要写进这一段。
+  3）下一步（需要时）：单独一行，写清找谁、做什么、什么时候前；要追问用户就
+     单独用一句话收尾。
+- 中文，口语，短句为主。需要分点就按上面的分行编号，一行只说一件事；不要写
+  markdown 标题（#）、加粗（**）或表格符号。
 - 一件事说透比说全重要，但不要为了短而砍掉出处和限定条件。
 - 用户追问时接着上文说（「那上个月呢」= 上一轮那个指标的上个月），不要重新问一遍是什么指标。
 """
@@ -2035,7 +2044,7 @@ def run(
 
         calls = resp.get("tool_calls") or []
         if not calls:
-            text = str(resp.get("text") or "").strip()
+            text = tidy_answer(str(resp.get("text") or "").strip())
             trace.append(
                 {
                     "step": len(trace) + 1,
@@ -2407,6 +2416,44 @@ def _salvage(text: str, payload: dict[str, Any]) -> tuple[str, list[str]] | None
     return numgate.salvage(text, payload, min_chars=20, min_ratio=0.35)
 
 
+_MD_FENCE = re.compile(r"^[ \t]*```[^\n]*\n?", re.M)
+_MD_HEAD = re.compile(r"^[ \t]*#{1,6}[ \t]+", re.M)
+_MD_BOLD = re.compile(r"\*\*(.+?)\*\*|__(.+?)__")
+_MD_BULLET = re.compile(r"^([ \t]*)[-*•][ \t]+(.*)$")
+_DATA_SCOPE = re.compile(r"(?<=[。！？；])[ \t]*数据口径[：:]")
+
+
+def tidy_answer(text: str) -> str:
+    """把模型正文收成界面好读的样子：去 markdown 残渣、统一分点、口径独立成段。
+
+    为什么要有这一步：提示词里已经说了不要写 markdown，模型仍时不时给
+    `**加粗**`、`# 小标题`、`- ` 列表。气泡渲染的是纯文本（不是 markdown），
+    这些符号会原样露出来，一屏字里夹着 `**` 和 `-`，看着就不规整。
+
+    只动格式，不动内容 —— 数字、句读、用词一律不改，后面紧跟着的 numgate
+    还要按原文核数。也保持幂等：清完再清一遍，结果不变。
+    """
+    s = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    s = _MD_FENCE.sub("", s)
+    s = _MD_HEAD.sub("", s)
+    s = _MD_BOLD.sub(lambda m: m.group(1) if m.group(1) is not None else (m.group(2) or ""), s)
+    lines = []
+    for raw in s.split("\n"):
+        line = raw.rstrip()
+        m = _MD_BULLET.match(line)
+        if m and not re.match(r"^\s*[*-]{3,}$", line):
+            # 列表符号统一成「·」，模型写 - / * / • 都收成同一个样子
+            line = f"{m.group(1)}· {m.group(2)}"
+        lines.append(line)
+    s = "\n".join(lines)
+    # 独立成行的「数据口径」补上冒号；挤在句尾的「……。数据口径：……」拆成独立段落。
+    # 前端 querySections 只按换行 + 「数据口径：」切块，切不开标题就混在正文里。
+    s = re.sub(r"(?m)^[ \t]*数据口径[ \t]*$", "数据口径：", s)
+    s = _DATA_SCOPE.sub("\n\n数据口径：", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
+
 def _finish(
     *,
     question: str,
@@ -2425,6 +2472,8 @@ def _finish(
     recall: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """收口前最后一道：核对正文里的每个数字，能对上才用。"""
+    # 幂等：入口处已清过一遍，这里再清一次兜住直接调 `_finish` 的路径
+    text = tidy_answer(text)
     payload = _audit_payload(parts, history, question, materials=materials)
     verdict = numgate.audit(text, payload)
     original = text

@@ -111,6 +111,12 @@ MIN_VECTOR_SIM = 0.55
 GRAY_VECTOR_FLOOR = 0.50
 GRAY_LEX_SUPPORT = 0.40
 
+# 记录类（督办/会议/议定）除了向量够近，还要有字面锚点。锚点不能只是「撞上一个
+# 通用政策词」：问「帮我总结十五五数建设规划要点」时，「十五五」拆成 十五/五五
+# 两个二字组、覆盖率只有 0.1818，却足以把一条经济运行会议记录放进来。
+# 实测真命中在 0.29（排污口）~0.50（上次开会），0.25 能挡掉蹭词又不误伤。
+_RECORD_LEX_ANCHOR = 0.25
+
 
 def _norm(text: str) -> str:
     """去掉问句里的疑问词与虚字，留下实词。"""
@@ -712,7 +718,7 @@ def search_in(entries: list[dict[str, Any]], query: str, limit: int = 6) -> list
             if not by_id and _needs_lexical_anchor(entry):
                 if lex is None:
                     lex = _lexical_score(q, entry)
-                if lex <= 0 and hard <= 0:
+                if hard <= 0 and lex < _RECORD_LEX_ANCHOR:
                     continue
             s = round(min(v + hard, 2.0), 4)
         else:

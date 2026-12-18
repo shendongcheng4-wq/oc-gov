@@ -2547,6 +2547,31 @@ def test_experts() -> None:
     check("折叠只收显示，卡片一张不少",
           "restCards.map((c) => c.html).join" in html, "")
     check("三张以内不折叠", "chiefCard && evCards.length > 3" in html, "")
+    # 简单问答（没特意问参谋意见）时，总参谋卡默认收起来、挪到回复最下面：
+    # 用户只是来查个数或一条记录，不该先被一段判断挡在正文和出处前面。
+    # 判据在后端 experts.fold_for_question（总参谋收口 + 问句没在要判断/建议），
+    # 前端只认落库/随流下发的 expert_folded，保证实时与回放版式一致。
+    chief_views = [{"id": "chief", "ok": True}] + [{"id": f"e{i}", "ok": True} for i in range(6)]
+    check("简单问答判据：查数不算要参谋意见",
+          ex.wants_advice("帮我查下网上关于常州市经济的运行总量") is False, "")
+    check("简单问答判据：要建议算参谋意见",
+          ex.wants_advice("今年经济形势怎么看，有什么建议") is True, "")
+    check("总参谋收口 + 简单问答 → 默认折叠",
+          ex.fold_for_question("帮我查下网上关于常州市经济的运行总量", chief_views) is True, "")
+    check("特意问参谋意见 → 保持展开",
+          ex.fold_for_question("今年经济形势怎么看", chief_views) is False, "")
+    check("单选分管参谋不折",
+          ex.fold_for_question("今年GDP多少", [{"id": "economy", "ok": True}]) is False, "")
+    check("前端按 expert_folded 折叠总参谋",
+          "const foldAll = !!(foldChief && r.expert_folded);" in html
+          and "expert_folded: !!meta.expert_folded" in html, "")
+    check("折叠的总参谋块排在回复最下面",
+          '${foldAll ? evBlock : ""}' in html
+          and html.rindex("${traceBlock}") < html.rindex('${foldAll ? evBlock : ""}') < html.rindex("${usageBlock}"), "")
+    main_src = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
+    check("服务端落库并下发 expert_folded",
+          '"expert_folded": folded' in main_src
+          and 'result["expert_folded"] = folded' in main_src, "")
     check("折叠条有绑定", 'querySelectorAll("[data-evfold]")' in html, "")
     # 折叠条是界面元件，不是内容。跟着复制出去，粘到材料里就是一句「另 6 位参谋
     # 的原始意见 · 展开」的残句，收件人不知道那 6 位说了什么。
@@ -2554,6 +2579,18 @@ def test_experts() -> None:
     # 卡上不贴「收口」这类内部叫法：卡头写着「总参谋」、位置在最前，够认了。
     # 反过来钉一句，是因为「加个标签说明一下」看起来总是更清楚，很容易被再加回来。
     check("参谋卡不挂「收口」字标", 'content:"收口"' not in html, "")
+    # 总参谋正文是它的推演过程（归板块→挑风险点→指下一位找谁），界面只要结论。
+    # 判据必须三件齐全：总参谋 + 成功 + 有建议动作。少了「有动作」那一条，
+    # 没解析出动作的卡会被摘成只剩一个名字的空卡（正文是它唯一的结论）。
+    check("总参谋思考过程不铺在卡上",
+          'const hideProse = v.id === "chief" && v.ok && !!act;' in html
+          and "${proseHtml}" in html, "")
+    check("隐藏正文时连注释一起收",
+          'const noteHtml = hideProse ? "" : (v.note ?' in html, "")
+    exp_src = html.split("**专家解读**")[1][:1400]
+    check("导出同样不带总参谋思考过程",
+          'const hideProse = v.id === "chief" && v.ok && !!act;' in exp_src
+          and "建议：${act.text}" in exp_src, "")
 
     # 「就这句追问」：卡片是终点还是入口，差别就在这颗入口上。
     # 钉四件事：
@@ -3270,6 +3307,47 @@ def test_knowledge() -> None:
         kb.embedding.embedding_available = orig_avail  # type: ignore[assignment]
     check("灰度区以下一律不召回（字面再强也不行）", not g_low, str([h["id"] for h in g_low]))
 
+    # 记录类字面锚点：撞上一个通用政策词（如「十五五」拆出 十五/五五，覆盖 0.1818）
+    # 不能让会议记录蹭进「总结规划要点」这类资料库问题。用假向量分复现，不依赖模型。
+    anchor_entries = [
+        {
+            "id": "MT-weak",
+            "title": "市政府经济运行分析会",
+            "text": "会议指出，今年是“十五五”开局之年，完成全年目标既是经济工作任务，更是必须扛起的政治责任。",
+            "kind": "meeting",
+            "unit": "",
+            "quote": "",
+            "when": "2026-11-25",
+        },
+        {
+            "id": "DB-real",
+            "title": "入河排污口排查",
+            "text": "入河排污口排查整治任务，按期完成。",
+            "kind": "oversight",
+            "unit": "",
+            "quote": "",
+            "when": "2026-11-20",
+        },
+    ]
+    kb.embedding.embedding_available = lambda: True  # type: ignore[assignment]
+    kb._vector_scores = lambda q, es: {"MT-weak": 0.5642, "DB-real": 0.75}  # type: ignore[assignment]
+    try:
+        weak_hits = kb.search_in(anchor_entries, "帮我总结十五五数建设规划要点")
+        real_hits = kb.search_in(anchor_entries, "排污口的事办到哪了")
+    finally:
+        kb._vector_scores = orig_scores  # type: ignore[assignment]
+        kb.embedding.embedding_available = orig_avail  # type: ignore[assignment]
+    check(
+        "通用政策词不能让会议记录蹭进总结题",
+        not any(h["id"] == "MT-weak" for h in weak_hits),
+        str([h["id"] for h in weak_hits]),
+    )
+    check(
+        "锚点收紧不误伤真正的记录命中（排污口）",
+        any(h["id"] == "DB-real" for h in real_hits),
+        str([h["id"] for h in real_hits]),
+    )
+
     # 可选向量加速层：numpy 在时走矩阵乘，结果必须与逐条点积一致；不在时返回
     # None 让调用方退回原循环。两条都钉住，是因为它决定「快不快」，不该决定「准不准」。
     import fastvec
@@ -3409,6 +3487,12 @@ def test_knowledge() -> None:
     check("知识库卡片样式存在", ".kb-item{" in html and ".kb-kind{" in html, "")
     check("知识库类名不与既有选择器同名", ".kb-item{" in html and not re.search(r"^\.item\{", html, re.M), "")
     check("知识库卡片可跳回出处", "data-kbref" in html, "")
+    # 出处改成和指标出处同款小标签（.src-pill），不再铺整块原文卡片
+    check(
+        "知识库出处用同款小标签",
+        'class="src-pill kb-kind' in html and 'class="src-pill kb-title' in html,
+        "",
+    )
     # showOvItem 只渲染不打开弹窗，用它会出现「点了没反应」
     check("跳转用 openOversight 而非 showOvItem", 'return openOversight(id)' in html, "")
 
@@ -3418,7 +3502,7 @@ def test_knowledge() -> None:
     check("清单页用自己的类名前缀", ".kl-box{" in html and ".kl-meta{" in html, "")
     # 清单页复用 ov-* 骨架，但类名必须和对话卡片那套 kb-* 分开：两套同名时后定义的
     # 会静默盖掉前面的，页面上表现为「对话里的条目卡片突然变样」，而这种错不会报错。
-    check("清单页不覆盖对话卡片样式", ".kl-kind{" in html and ".kb-item{" in html and ".kb-tx{" in html, "")
+    check("清单页不覆盖对话卡片样式", ".kl-kind{" in html and ".kb-item{" in html and ".kb-title{" in html, "")
     # 知识库和上传文档合成一页：chips 里必须有 doc 这一类，否则文件进了库也看不见
     check("清单页有「上传文档」一类", '{ id: "doc", label: "上传文档" }' in html, "")
     # 文件类的 chip 跟服务端给的归类走（分类库上挂 kind/label）。钉住这条，是因为
@@ -3432,15 +3516,16 @@ def test_knowledge() -> None:
     # 混排的代价是「看不出这条是系统记录还是自己传的文件」。翻目录时按来源
     # 分组，组头明确写出来；上传入口的名字也要落到「入库」这个归宿上。
     check(
-        "清单按来源分组，上传入口写「上传入库」",
-        "function kbSrc(" in html and 'class="kl-group"' in html and "＋ 上传入库" in html,
+        "清单按来源分组，上传入口在「管理库」菜单里",
+        "function kbSrc(" in html and 'class="kl-group"' in html
+        and 'data-mgra="upload"' in html and "上传文档入库" in html,
         "两路混排又不说来源，用户分不清标题里哪些是自己传的",
     )
     # 上传文档并进知识库：写入口就在这一页（顶栏按钮 + 面板），不再有独立的
     # 「上传文档」弹窗。两个入口时用户会以为库只有清单里那几条，找不到自己传的文件。
     check(
         "上传文档并入知识库，不再有独立弹窗",
-        'id="kbUpload"' in html
+        'id="kbMgr"' in html
         and 'id="ragModal"' not in html
         and "function renderRagPanel(" not in html
         and "async function openKbUpload(" in html
@@ -4407,6 +4492,38 @@ def test_agent() -> None:
     check(
         "说话方式要求第一句就是答案",
         "第一句就是答案" in agent_mod.SYSTEM,
+        "",
+    )
+    # 版式：回答固定「结论 / 数据口径 / 下一步」三块，分点逐行写。
+    # 前端靠换行和「数据口径：」切块（querySections），模型写回一坨长段落，
+    # 切不开就会把口径标题混进结论。
+    check(
+        "提示词要求固定三块版式",
+        "版式固定三块" in agent_mod.SYSTEM
+        and "一件事占一行" in agent_mod.SYSTEM
+        and "以「数据口径：」开头" in agent_mod.SYSTEM,
+        "",
+    )
+    # 收口前统一清格式：模型偶尔仍吐 **加粗**、# 标题、- 列表，气泡按纯文本渲染，
+    # 这些符号会原样露出来。只动格式，不动数字和句读（后面还要过数字闸）。
+    raw_txt = "**已确认**：增速 8%。\n- 第一项\n* 第二项\n\n# 标题\n数据口径：仅规上工业。"
+    tidy_txt = agent_mod.tidy_answer(raw_txt)
+    check(
+        "tidy 去 markdown 残渣",
+        "**" not in tidy_txt and "# " not in tidy_txt
+        and "已确认：增速 8%。" in tidy_txt
+        and "· 第一项" in tidy_txt and "· 第二项" in tidy_txt,
+        tidy_txt,
+    )
+    check(
+        "tidy 把句尾数据口径拆成独立段",
+        "\n\n数据口径：" in agent_mod.tidy_answer("增速 8%。数据口径：仅规上工业。"),
+        agent_mod.tidy_answer("增速 8%。数据口径：仅规上工业。"),
+    )
+    check("tidy 幂等", agent_mod.tidy_answer(tidy_txt) == tidy_txt, tidy_txt)
+    check(
+        "tidy 不动数字与句读",
+        agent_mod.tidy_answer("增速 8%，比上月回落 0.5 个百分点。") == "增速 8%，比上月回落 0.5 个百分点。",
         "",
     )
 
@@ -6104,6 +6221,63 @@ def test_rag() -> None:
     r2 = ask_mod.ask("银河系一共有多少颗恒星")
     check("三处都未命中仍拒答", r2.get("refused") is True, str(r2.get("refused")))
     check("拒答不含 rag 片段", not r2.get("rag"), "")
+
+    # 文档总结型问法：内部只命中会议记录时，先让资料库查；别被「十五五」这类
+    # 政策热词蹭中的会议记录截胡。资料库也空时再退回原记录，不能掉进拒答。
+    def _fake_meeting_kb(q, p=None):
+        return {
+            "refused": False,
+            "question": q,
+            "planner": "rules",
+            "intent": "knowledge",
+            "headline": "检索到 1 条记录（会议记录 1 条），依据如下。",
+            "knowledge": [
+                {
+                    "kind": "meeting",
+                    "kind_label": "会议记录",
+                    "id": "MT2026-0005",
+                    "title": "市政府经济运行分析会",
+                    "text": "会议指出，今年是“十五五”开局之年。",
+                    "quote": "",
+                    "source": {"department": "市政府办", "report": "会议记录 MT2026-0005"},
+                    "ref": "meeting:MT2026-0005",
+                }
+            ],
+            "sources": [],
+            "notes": [],
+            "trace": [],
+        }
+
+    orig_kb_answer = knowledge_mod.answer
+    orig_rag_search = rag_mod.search
+    knowledge_mod.answer = _fake_meeting_kb  # type: ignore[assignment]
+    rag_mod.search = lambda ids, q, **kw: [  # type: ignore[assignment]
+        {
+            "kb_name": "政策文件库",
+            "doc_name": "《常州市“十五五”数字常州建设规划》.docx",
+            "text": "规划提出以数据要素和人工智能为核心引擎，夯实数字基础设施底座。",
+            "score": 0.9,
+            "method": "vector",
+            "validity": {},
+        }
+    ]
+    try:
+        r_route = ask_mod.ask("帮我总结十五五数建设规划要点")
+        rag_mod.search = lambda ids, q, **kw: []  # type: ignore[assignment]
+        r_fallback = ask_mod.ask("帮我总结十五五数建设规划要点")
+    finally:
+        knowledge_mod.answer = orig_kb_answer  # type: ignore[assignment]
+        rag_mod.search = orig_rag_search  # type: ignore[assignment]
+    check(
+        "文档总结问法：只命中会议记录时让位资料库",
+        r_route.get("intent") == "rag" and bool(r_route.get("rag")),
+        str(r_route.get("intent")),
+    )
+    check(
+        "资料库也没查到时退回原会议记录",
+        r_fallback.get("intent") == "knowledge" and not r_fallback.get("refused"),
+        str(r_fallback.get("intent")),
+    )
     rag.delete_base(base2["id"])
 
     # ── 结构化切块：按条 / 按章 / 整篇 ────────────────────────────────

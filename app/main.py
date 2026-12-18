@@ -4532,7 +4532,11 @@ class Handler(BaseHTTPRequestHandler):
         return thread, history, question, ctx, atts, reply_to, recall
 
     def _persist_answer(
-        self, thread_id: str, result: dict, reply_to: str | None = None
+        self,
+        thread_id: str,
+        result: dict,
+        reply_to: str | None = None,
+        question: str = "",
     ) -> dict | None:
         """落一轮回答。
 
@@ -4548,6 +4552,11 @@ class Handler(BaseHTTPRequestHandler):
         不传就由 chat.append 自己取最近一条 user，老调用方不受影响。
         """
         info = result.get("planner_info") or {}
+        # 简单问答（没特意问参谋意见）时，总参谋卡默认收在回复最下面。
+        # 判据在 experts.fold_for_question；结果同时写回 result（流式 done 里要带）
+        # 和 meta（历史回放要带），否则刷新一次同一轮版式就变了。
+        folded = expert_mod.fold_for_question(question, result.get("expert_views"))
+        result["expert_folded"] = folded
         # 专家解读要跟着落库，否则回看历史时那段凭空消失 —— 现在专家是「对话中」
         # 的常驻角色，缺失比以前的临时勾选更刺眼。裁剪规则见 experts.to_meta：
         # 只留回放字段。模型上下文回灌的是 headline 原文（core/chat.py），
@@ -4601,6 +4610,9 @@ class Handler(BaseHTTPRequestHandler):
                 "rag": result.get("rag") or [],
                 "harness": result.get("harness") or {},
                 "expert_views": views,
+                # 简单问答里总参谋卡默认折叠并挪到回复最下面（见 experts.fold_for_question）。
+                # 落库是为了历史回放和实时那一轮长得一样。
+                "expert_folded": folded,
                 # 建会草稿要跟着落库：回放时要能重新画出那张卡（含当时的假设与缺项），
                 # 只留一句 headline 的话，用户回看时不知道自己当时确认了什么
                 "meet_draft": meetplan_mod.to_meta(result.get("meet_draft")),
@@ -4809,7 +4821,7 @@ class Handler(BaseHTTPRequestHandler):
         # 与 /api/ask/stream 同一条约定：处理过程跟着结果走、跟着落库
         log.close_open()
         result["steps"] = log.items
-        msg = self._persist_answer(thread["id"], result, reply_to)
+        msg = self._persist_answer(thread["id"], result, reply_to, question)
         # 跨会话记忆：一轮结束就把「关注了什么」沉淀进去（指标/维度/主题），
         # 只记名称不记数值。失败静默，绝不影响这轮回答的返回。
         memory_mod.record(thread["id"], question, result)
@@ -4934,7 +4946,7 @@ class Handler(BaseHTTPRequestHandler):
             # 离线快照三条路径拿到的是同一份东西。
             log.close_open()   # 兜底：异常路径上可能还有没发 end 的步骤
             result["steps"] = log.items
-            msg = self._persist_answer(thread["id"], result, reply_to)
+            msg = self._persist_answer(thread["id"], result, reply_to, question)
             memory_mod.record(thread["id"], question, result)
             push(
                 {

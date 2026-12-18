@@ -666,6 +666,42 @@ def find(eid: str | None) -> dict[str, Any] | None:
     return None
 
 
+# 问句里「明确在要一段判断 / 建议」的信号。命中任意一个就不算简单问答：
+# 总参谋卡保持展开在原来的位置（结论之后、出处之前），因为用户本来就是来听
+# 参谋意见的。刻意只收「要判断」的词 —— 查数问句里常出现的「多少 / 走势 /
+# 排名」不进来，否则简单问数也会被判成要意见，折叠永远不生效。
+# 命中偏多只会保持现状（展开），不会把要意见的一轮误折起来，所以宁可略宽。
+_ADVICE_ASK = re.compile(
+    r"参谋|意见|建议|看法|观点|研判|分析|评估|评价|点评|判断|"
+    r"怎么看|如何看|怎么看待|如何评价|有什么风险|风险|隐患|对策|举措|"
+    r"怎么办|怎么改进|怎么提升|下一步|抓手|症结|瓶颈|原因|为什么|为何|"
+    r"前景|展望|预判|预测|影响|利弊|得失|优先级|该抓什么|先抓什么"
+)
+
+
+def wants_advice(question: str) -> bool:
+    """问句是不是在明确要参谋的判断 / 建议，而不是只查一个数或一条记录。"""
+    return bool(_ADVICE_ASK.search(str(question or "")))
+
+
+def fold_for_question(question: str, views: list[dict[str, Any]] | None) -> bool:
+    """这一轮的参谋卡要不要收在回复最下面、默认折叠。
+
+    两个条件同时成立才算「简单问答，没特意问参谋意见」：
+
+    1. 这一轮是总参谋收口（展开出多位参谋，卡片超过 3 张）—— 和前端
+       `chiefCard && evCards.length > 3` 同一道门槛。单选某位分管参谋是用户
+       特意点的人，不折；
+    2. 问句没在要判断 / 建议（见 `wants_advice`）。
+
+    判据放在这里而不是前端：实时那一轮和历史回放要用同一个结果，且回放时
+    没有问句原文，只能靠落库的这个布尔值（见 app/main.py `_persist_answer`）。
+    """
+    rows = [v for v in (views or []) if isinstance(v, dict)]
+    chief = any(v.get("id") == CHIEF_ID and v.get("ok") for v in rows)
+    return bool(chief and len(rows) > 3 and not wants_advice(question))
+
+
 def save_experts(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """整体替换名单并落盘。校验字段后写 experts/<id>/expert.md，返回规范化后的名单。
 
